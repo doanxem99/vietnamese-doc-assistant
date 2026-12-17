@@ -191,7 +191,11 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
     assert citations[0]["page_number"] == 2
     assert "3.136.217.000" in citations[0]["text"]
     artifacts = next(data for name, data in events if name == "artifacts")["artifacts"]
-    assert artifacts == [{"run_id": str(sandbox.run_id)}]
+    assert len(artifacts) == 1
+    assert artifacts[0]["run_id"] == str(sandbox.run_id)
+    assert "print(3136217000)" in artifacts[0]["code"]
+    assert "3136217000" in artifacts[0]["stdout"]
+    assert artifacts[0]["files"] == []
     done = events[-1][1]
     assert done["verifier_passed"] is True
     assert done["refusal"] is False
@@ -247,3 +251,45 @@ def test_question_stream_isolates_workspaces_and_rejects_missing_workspace(
     assert events[-1][1]["refusal"] is True
     assert missing.status_code == 404
     assert workspace_a != workspace_b.id
+
+
+def test_artifact_endpoint_serves_workspace_file_and_rejects_traversal(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    redis_client: object,
+    tmp_path: Path,
+) -> None:
+    del redis_client
+    workspace_id, _ = _seed_workspace(db_conn)
+    other_workspace = create_workspace(db_conn, "Other")
+    db_conn.commit()
+    run_id = uuid4()
+    artifact_root = tmp_path / "artifacts"
+    target_dir = artifact_root / str(workspace_id) / str(run_id)
+    target_dir.mkdir(parents=True)
+    (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=artifact_root,
+    )
+    app = create_app(
+        settings,
+        llm=ScriptedLLM([]),
+        embedder=FixedEmbedder(),
+        sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
+    )
+    with TestClient(app) as client:
+        served = client.get(f"/workspaces/{workspace_id}/artifacts/{run_id}/chart.png")
+        other = client.get(f"/workspaces/{other_workspace.id}/artifacts/{run_id}/chart.png")
+        traversal = client.get(
+            f"/workspaces/{workspace_id}/artifacts/{run_id}/..%2F..%2Fsecret.txt"
+        )
+        missing = client.get(f"/workspaces/{workspace_id}/artifacts/{run_id}/missing.png")
+
+    assert served.status_code == 200
+    assert served.content.startswith(b"\x89PNG")
+    assert other.status_code == 404
+    assert traversal.status_code == 404
+    assert missing.status_code == 404
