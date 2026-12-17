@@ -11,7 +11,7 @@ from core.models import ChunkInsert, FileRecord, FileStatus, Workspace
 
 FILE_COLUMNS = (
     "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
-    "status, error_message, created_at, updated_at"
+    "status, error_message, profile, created_at, updated_at"
 )
 
 
