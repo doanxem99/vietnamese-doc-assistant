@@ -35,6 +35,13 @@ def create_workspace(conn: psycopg.Connection[Any], name: str) -> Workspace:
     return Workspace.model_validate(row)
 
 
+def list_workspaces(conn: psycopg.Connection[Any]) -> list[Workspace]:
+    rows = conn.execute(
+        "SELECT id, name, created_at FROM workspaces ORDER BY created_at, id"
+    ).fetchall()
+    return [Workspace.model_validate(row) for row in rows]
+
+
 def get_workspace(
     conn: psycopg.Connection[Any],
     workspace_id: UUID | str,

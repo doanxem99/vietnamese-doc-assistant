@@ -11,7 +11,9 @@ from psycopg.rows import dict_row
 from apps.api.config import Settings
 from apps.api.routes.workspaces import router as workspaces_router
 from core.db import run_migrations
+from core.llm import Embedder, LLMClient
 from core.queue import RedisJobQueue
+from core.sandbox.runner import SandboxRunner
 from core.storage import FileStorage
 
 
@@ -27,7 +29,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         close()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    llm: LLMClient | None = None,
+    embedder: Embedder | None = None,
+    sandbox_runner: SandboxRunner | None = None,
+) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
     application = FastAPI(
         title="Vietnamese Document Assistant API",
@@ -36,6 +44,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = resolved_settings
     application.state.storage = FileStorage(resolved_settings.upload_dir)
     application.state.queue = RedisJobQueue(resolved_settings.redis_url)
+    application.state.sandbox_runner = sandbox_runner or SandboxRunner(
+        upload_dir=resolved_settings.upload_dir,
+        artifact_root=resolved_settings.artifact_root,
+        image=resolved_settings.sandbox_image,
+    )
+    if llm is not None:
+        application.state.llm = llm
+    if embedder is not None:
+        application.state.embedder = embedder
     application.include_router(workspaces_router)
 
     @application.get("/health")
