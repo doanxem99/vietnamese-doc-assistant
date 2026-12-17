@@ -22,6 +22,7 @@ class DiscountTier:
 @dataclass(frozen=True)
 class Customer:
     key: str
+    code: str
     name: str
     short_name: str
     contact_person: str
@@ -82,6 +83,7 @@ class Invoice:
 CUSTOMERS: tuple[Customer, ...] = (
     Customer(
         key="an_nhien",
+        code="KH-001",
         name="Công ty TNHH Bán lẻ An Nhiên",
         short_name="An Nhiên",
         contact_person="Trần Thị Lan",
@@ -98,6 +100,7 @@ CUSTOMERS: tuple[Customer, ...] = (
     ),
     Customer(
         key="binh_minh",
+        code="KH-002",
         name="Công ty CP Thương mại Bình Minh",
         short_name="Bình Minh",
         contact_person="Lê Quang Huy",
@@ -114,6 +117,7 @@ CUSTOMERS: tuple[Customer, ...] = (
     ),
     Customer(
         key="hong_phuc",
+        code="KH-003",
         name="Cửa hàng Tạp hóa Hồng Phúc",
         short_name="Hồng Phúc",
         contact_person="Phạm Thị Hồng",
