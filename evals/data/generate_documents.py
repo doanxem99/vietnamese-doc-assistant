@@ -36,6 +36,13 @@ FONT_REGULAR = FONT_DIR / "DejaVuSans.ttf"
 FONT_BOLD = FONT_DIR / "DejaVuSans-Bold.ttf"
 SYNTHETIC_LABEL = "TÀI LIỆU TỔNG HỢP (SYNTHETIC) - KHÔNG PHẢI DỮ LIỆU THẬT"
 FIXED_TIMESTAMP = datetime(2026, 1, 5, 8, 0, 0)
+CONTRACT_PAGE_DISCOUNT = 2
+CONTRACT_PAGE_PAYMENT = 3
+CONTRACT_PAGE_DELIVERY = 3
+CONTRACT_PAGE_PENALTY = 4
+POLICY_PAGE_RETURNS = 1
+POLICY_PAGE_EXPENSE_APPROVAL = 2
+POLICY_PAGE_LEAVE = 3
 PDF_METADATA = {
     "title": "Synthetic Vietnamese business document",
     "author": "Synthetic Data Generator",
@@ -52,7 +59,7 @@ def format_vnd(amount: int) -> str:
 
 
 def format_percent(value: float) -> str:
-    return f"{value:g}".replace(".", ",")
+    return f"{value:g}%".replace(".", ",")
 
 
 def _tier_label(tier: DiscountTier) -> str:
