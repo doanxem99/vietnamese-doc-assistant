@@ -2,7 +2,19 @@
 
 Web app for small-business staff in Vietnam to upload documents and spreadsheets, ask questions in Vietnamese, and get answers with verifiable citations and calculations.
 
-All sample data in this repository is synthetic.
+## Problem
+
+Answering a question such as "what discount does this customer get, and how much did that cost us last quarter?" means opening several files and calculating by hand. This app gives the answer with the source page and the calculation shown, or says plainly that the files do not contain the answer.
+
+## Demo
+
+After loading the sample workspace, open `http://localhost:3000` and ask:
+
+1. "Thời hạn thanh toán trong hợp đồng với khách hàng An Nhiên là bao nhiêu ngày?"
+2. "Doanh thu tháng nào cao nhất trong năm 2026?"
+3. "Áp dụng mức chiết khấu trong hợp đồng của khách hàng Bình Minh vào doanh thu quý 3/2026 thì tổng giảm giá là bao nhiêu?"
+
+All sample data is synthetic.
 
 ## Quick start
 
@@ -20,17 +32,60 @@ All sample data in this repository is synthetic.
    python -m evals.load_sample
    ```
 
-   Set `API_BASE_URL` if the API is not at `http://localhost:8000`.
+   Set `API_BASE_URL` if the API is not at `http://localhost:8000`. Running it again reuses the workspace and skips files already uploaded.
 
 4. Open the web app at `http://localhost:3000` and the API docs at `http://localhost:8000/docs`.
+
+## Results
+
+Real phase 1 evaluation on the held-back 15-question test split (3 runs per question, commit `745cb4e`, 2026-12-17):
+
+| Metric | Result | Phase 1 target | Status |
+|---|---:|---:|---|
+| Accuracy | 48.9% | 70.0% | Missed |
+| Citation correctness | 42.9% | 80.0% | Missed |
+| Refusal accuracy | 100.0% | 80.0% | Met |
+| Stability | 40.0% | 60.0% | Missed |
+| Cost | 42,446.9 tokens/question | Record only | Recorded |
+| Latency | 34.15s median | Under 30s | Missed |
+
+See `docs/results.md` for actual numbers, causes, and known limitations. Numbers are not invented; phase 2 addresses the missed targets.
+
+## Architecture
+
+See `docs/architecture.md` for the service layout, ingestion pipeline, hybrid retrieval, agent loop, sandbox, and security model. Major decisions are recorded in `docs/decisions/`.
 
 ## Development
 
 ```bash
 python -m pip install -e ".[dev]"
+docker build -f infra/Dockerfile.sandbox -t vda-sandbox:local .
 python -m pytest
 python -m ruff check .
 python -m mypy apps core evals tests
+python -m evals.run --provider fake --limit 10 --runs 1
 ```
 
-See `PROJECT_BRIEF.md` for the full specification and `docs/impl/` for per-issue implementation notes.
+Web checks:
+
+```bash
+cd apps/web
+npm run lint
+npm run typecheck
+npm run format:check
+npm run build
+```
+
+## Privacy and legal note
+
+Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
+
+## Repository map
+
+- `apps/web`: Next.js frontend
+- `apps/api`: FastAPI app, routes, migrations
+- `apps/worker`: Redis ingestion worker
+- `core/`: ingestion, retrieval, sandbox, agent, LLM, storage, repository
+- `evals/`: synthetic data generators, question set, runner, reports
+- `infra/`: Dockerfiles and compose support
+- `docs/`: architecture, decisions, results, implementation notes
