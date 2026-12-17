@@ -1,0 +1,424 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from typing import Any
+from uuid import uuid4
+
+import psycopg
+
+from core.agent.loop import Agent
+from core.agent.tools import ToolOutput
+from core.agent.verifier import REFUSAL_ANSWER
+from core.llm import ChatMessage, ChatResponse, TokenUsage, ToolCall, ToolDefinition
+from core.repository import create_workspace
+from core.retrieval.hybrid import RetrievedChunk
+from core.sandbox.runner import RunPythonResult
+
+
+class ScriptedLLM:
+    def __init__(self, responses: list[ChatResponse]) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple[list[ChatMessage], list[ToolDefinition] | None, float]] = []
+
+    def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolDefinition] | None = None,
+        *,
+        temperature: float = 0.0,
+        session_id: str | None = None,
+    ) -> ChatResponse:
+        del session_id
+        self.calls.append((list(messages), list(tools) if tools else None, temperature))
+        if not self.responses:
+            raise AssertionError("ScriptedLLM ran out of responses")
+        return self.responses.pop(0)
+
+
+class RepeatingLLM:
+    def __init__(self, response: ChatResponse) -> None:
+        self.response = response
+        self.calls = 0
+
+    def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolDefinition] | None = None,
+        *,
+        temperature: float = 0.0,
+        session_id: str | None = None,
+    ) -> ChatResponse:
+        del messages, tools, temperature, session_id
+        self.calls += 1
+        return self.response
+
+
+class FakeToolkit:
+    def __init__(self, handler: Callable[[str, dict[str, Any]], ToolOutput]) -> None:
+        self.handler = handler
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def execute(self, tool_name: str, arguments: dict[str, Any]) -> ToolOutput:
+        self.calls.append((tool_name, arguments))
+        return self.handler(tool_name, arguments)
+
+
+class FakeClock:
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def make_chunk(text: str = "Thời hạn thanh toán là 30 ngày.") -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=uuid4(),
+        file_id=uuid4(),
+        file_name="contract.pdf",
+        page_number=3,
+        section="Điều 3",
+        text=text,
+        score=1.0,
+    )
+
+
+def tool_response(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    call_id: str | None = None,
+    total_tokens: int = 10,
+) -> ChatResponse:
+    return ChatResponse(
+        content="",
+        tool_calls=[
+            ToolCall(
+                id=call_id or f"call_{uuid4().hex[:8]}",
+                name=tool_name,
+                arguments=arguments,
+            )
+        ],
+        usage=TokenUsage(
+            prompt_tokens=total_tokens, completion_tokens=1, total_tokens=total_tokens
+        ),
+        finish_reason="tool_calls",
+    )
+
+
+def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Agent")
+    db_conn.commit()
+    chunk = make_chunk()
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn thanh toán"}, total_tokens=15),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+                total_tokens=7,
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.answer == "Thời hạn thanh toán là 30 ngày [1]."
+    assert result.citations == [chunk.chunk_id]
+    assert result.artifacts == []
+    assert result.limit_reached is False
+    assert result.refusal is False
+    assert result.total_tokens == 22
+    assert result.model_calls == 2
+    assert len(result.steps) == 2
+    assert toolkit.calls == [("search_documents", {"query": "thời hạn thanh toán"})]
+    assert llm.calls[0][2] == 0.0
+    assert llm.calls[0][1] is not None
+    assert {tool.name for tool in llm.calls[0][1] or []} >= {
+        "list_files",
+        "search_documents",
+        "read_pages",
+        "describe_table",
+        "run_python",
+        "final_answer",
+    }
+    assert "Không tìm thấy thông tin này" in (llm.calls[0][0][0].content or "")
+
+    run_row = db_conn.execute(
+        "SELECT question, final_answer, verifier_result, total_tokens FROM run_logs WHERE id = %s",
+        (result.run_id,),
+    ).fetchone()
+    assert run_row is not None
+    assert run_row["question"] == "Thời hạn thanh toán là bao nhiêu ngày?"
+    assert run_row["final_answer"] == result.answer
+    verifier_result = run_row["verifier_result"]
+    if isinstance(verifier_result, str):
+        verifier_result = json.loads(verifier_result)
+    assert verifier_result["passed"] is True
+    assert run_row["total_tokens"] == 22
+    traces = db_conn.execute(
+        "SELECT event_type, payload FROM agent_traces WHERE run_id = %s ORDER BY step_index",
+        (result.run_id,),
+    ).fetchall()
+    assert len(traces) >= 4
+    assert any(trace["event_type"] == "tool_call" for trace in traces)
+    tool_trace = next(trace for trace in traces if trace["event_type"] == "tool_call")
+    payload = tool_trace["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    assert payload["tool_name"] == "search_documents"
+    assert "arguments" in payload
+    assert "result" in payload
+
+
+def test_verifier_sends_answer_back_once_and_accepts_correction(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Agent retry")
+    db_conn.commit()
+    chunk = make_chunk()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[chunk]))
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn là 45 ngày.",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn là 30 ngày.",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.model_calls == 3
+    retry_messages = llm.calls[2][0]
+    assert any(
+        message.role == "tool" and "45" in (message.content or "") for message in retry_messages
+    )
+
+
+def test_verifier_fails_after_one_retry(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Agent fail")
+    db_conn.commit()
+    chunk = make_chunk()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[chunk]))
+    bad_answer = {
+        "answer": "Thời hạn là 45 ngày.",
+        "citations": [str(chunk.chunk_id)],
+        "artifacts": [],
+    }
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn"}),
+            tool_response("final_answer", bad_answer),
+            tool_response("final_answer", bad_answer),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is False
+    assert result.verifier_errors
+    assert result.model_calls == 3
+
+
+def test_refusal_passes_without_citations_or_tools(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Refusal")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]"))
+    llm = ScriptedLLM(
+        [
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            )
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Khách hàng Z có bao nhiêu nhân viên?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.refusal is True
+    assert result.answer == REFUSAL_ANSWER
+    assert toolkit.calls == []
+
+
+def test_tool_call_limit_returns_limit_answer(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Limit")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = RepeatingLLM(tool_response("list_files", {}))
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_tool_calls=12,
+    ).run("Liệt kê tệp")
+
+    assert result.limit_reached is True
+    assert result.verifier_passed is False
+    assert len(toolkit.calls) == 12
+    assert llm.calls == 12
+    assert "giới hạn" in result.answer.lower()
+    assert "còn thiếu" in result.answer.lower()
+
+
+def test_time_limit_returns_limit_answer(db_conn: psycopg.Connection[dict[str, Any]]) -> None:
+    workspace = create_workspace(db_conn, "Time limit")
+    db_conn.commit()
+    clock = FakeClock(0.0)
+
+    def handler(name: str, arguments: dict[str, Any]) -> ToolOutput:
+        clock.now = 11.0
+        return ToolOutput(content="[]", data=[])
+
+    toolkit = FakeToolkit(handler)
+    llm = ScriptedLLM([tool_response("list_files", {})])
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_seconds=10.0,
+        clock=clock,
+    ).run("Liệt kê tệp")
+
+    assert result.limit_reached is True
+    assert len(toolkit.calls) == 1
+    assert len(llm.calls) == 1
+    assert "giới hạn" in result.answer.lower()
+
+
+def test_run_python_retry_is_allowed_and_artifact_verifies(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Python retry")
+    db_conn.commit()
+    success_run_id = uuid4()
+
+    def handler(name: str, arguments: dict[str, Any]) -> ToolOutput:
+        if arguments["code"] == "bad":
+            result = RunPythonResult(
+                run_id=uuid4(),
+                stdout="",
+                stderr="ValueError: bad code",
+                exit_code=1,
+                timed_out=False,
+            )
+            return ToolOutput(content=result.model_dump_json(), data=result)
+        result = RunPythonResult(
+            run_id=success_run_id,
+            stdout="3136217000\n",
+            stderr="",
+            exit_code=0,
+            timed_out=False,
+        )
+        return ToolOutput(content=result.model_dump_json(), data=result)
+
+    toolkit = FakeToolkit(handler)
+    llm = ScriptedLLM(
+        [
+            tool_response("run_python", {"code": "bad"}),
+            tool_response("run_python", {"code": "good"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Doanh thu là 3.136.217.000 đồng.",
+                    "citations": [],
+                    "artifacts": [str(success_run_id)],
+                },
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Tổng doanh thu là bao nhiêu?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.artifacts == [success_run_id]
+    assert len([call for call in toolkit.calls if call[0] == "run_python"]) == 2
+
+
+def test_run_python_blocks_after_four_failed_attempts(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Python limit")
+    db_conn.commit()
+    executed = 0
+
+    def handler(name: str, arguments: dict[str, Any]) -> ToolOutput:
+        nonlocal executed
+        executed += 1
+        result = RunPythonResult(
+            run_id=uuid4(),
+            stdout="",
+            stderr="ValueError: bad code",
+            exit_code=1,
+            timed_out=False,
+        )
+        return ToolOutput(content=result.model_dump_json(), data=result)
+
+    toolkit = FakeToolkit(handler)
+    llm = ScriptedLLM(
+        [tool_response("run_python", {"code": f"bad {index}"}) for index in range(5)]
+        + [
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            )
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Tính toán giúp tôi"
+    )
+
+    assert executed == 4
+    assert len([call for call in toolkit.calls if call[0] == "run_python"]) == 4
+    assert result.verifier_passed is True
+    assert result.model_calls == 6

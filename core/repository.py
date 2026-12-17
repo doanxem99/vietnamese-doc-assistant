@@ -192,3 +192,69 @@ def reset_failed_file_for_retry(
         (_as_uuid(file_id), _as_uuid(workspace_id)),
     ).fetchone()
     return _file_from_row(row)
+
+
+def create_run_log(
+    conn: psycopg.Connection[Any],
+    *,
+    run_id: UUID,
+    workspace_id: UUID | str,
+    question: str,
+    conversation_id: UUID | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO run_logs (id, workspace_id, conversation_id, question) "
+        "VALUES (%s, %s, %s, %s)",
+        (run_id, _as_uuid(workspace_id), conversation_id, question),
+    )
+
+
+def append_agent_trace(
+    conn: psycopg.Connection[Any],
+    *,
+    run_id: UUID,
+    workspace_id: UUID | str,
+    step_index: int,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    conn.execute(
+        "INSERT INTO agent_traces "
+        "(id, run_id, workspace_id, step_index, event_type, payload) "
+        "VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+        (
+            uuid4(),
+            run_id,
+            _as_uuid(workspace_id),
+            step_index,
+            event_type,
+            json.dumps(payload, ensure_ascii=False, default=str),
+        ),
+    )
+
+
+def finish_run_log(
+    conn: psycopg.Connection[Any],
+    *,
+    run_id: UUID,
+    workspace_id: UUID | str,
+    final_answer: str,
+    verifier_result: dict[str, Any],
+    total_tokens: int,
+    cost_usd: float | None,
+    total_seconds: float,
+) -> None:
+    conn.execute(
+        "UPDATE run_logs SET final_answer = %s, verifier_result = %s::jsonb, "
+        "total_tokens = %s, cost_usd = %s, total_seconds = %s "
+        "WHERE id = %s AND workspace_id = %s",
+        (
+            final_answer,
+            json.dumps(verifier_result, ensure_ascii=False, default=str),
+            total_tokens,
+            cost_usd,
+            total_seconds,
+            run_id,
+            _as_uuid(workspace_id),
+        ),
+    )
