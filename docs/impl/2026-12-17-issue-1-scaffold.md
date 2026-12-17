@@ -52,6 +52,15 @@ Plan path: `PROJECT_BRIEF.md` and GitHub issue #1.
 - Next.js rewrote `tsconfig.json` to add `.next/dev/types/**/*.ts` and set `jsx` to `react-jsx`; the file was formatted with Prettier.
 - `apps/worker/main.py` remains a placeholder loop until ingestion lands in issue #7.
 
+## Review
+
+- Cross-model review found 1 P0 and 4 P1 findings. All were fixed:
+  - Web runner image now uses Next.js standalone output and copies the standalone server and static assets.
+  - Added `evals/data/.gitkeep` so the `evals/` layout exists and stays trackable.
+  - Added worker and web health checks in `docker-compose.yml`.
+  - CI compose job now builds images and starts the stack with health checks.
+- P2/P3 findings were reported only: `httpx2` is used by Starlette's `TestClient`; `.dockerignore` excludes tests by design; local default Postgres password is documented as dev-only; `next-env.d.ts` is kept for now.
+
 ## Accepted risks and shortcuts
 
 - Docker daemon is not required for `docker compose config`; service startup is verified later when the stack has real behavior.

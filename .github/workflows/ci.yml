@@ -41,3 +41,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config
+      - run: docker compose build
+      - run: docker compose up -d --wait
+      - if: always()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

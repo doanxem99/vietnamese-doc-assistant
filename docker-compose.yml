@@ -73,6 +73,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib; raise SystemExit(0 if b'apps.worker.main' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   web:
     build:
@@ -85,6 +96,17 @@ services:
         condition: service_healthy
     ports:
       - "3000:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   pgdata:
