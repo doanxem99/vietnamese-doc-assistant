@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+
+from core.sandbox.runner import SandboxRunner
+
+SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local")
+
+
+@dataclass(frozen=True)
+class SandboxEnv:
+    runner: SandboxRunner
+    workspace_id: UUID
+    upload_dir: Path
+    artifact_root: Path
+
+
+@pytest.fixture
+def sandbox_env(tmp_path: Path) -> SandboxEnv:
+    workspace_id = uuid4()
+    upload_dir = tmp_path / "uploads"
+    workspace_dir = upload_dir / str(workspace_id)
+    workspace_dir.mkdir(parents=True)
+    input_file = workspace_dir / "input.txt"
+    input_file.write_text("hello sandbox", encoding="utf-8")
+    workspace_dir.chmod(0o755)
+    input_file.chmod(0o644)
+    artifact_root = tmp_path / "artifacts"
+    runner = SandboxRunner(
+        upload_dir=upload_dir,
+        artifact_root=artifact_root,
+        image=SANDBOX_IMAGE,
+    )
+    return SandboxEnv(
+        runner=runner,
+        workspace_id=workspace_id,
+        upload_dir=upload_dir,
+        artifact_root=artifact_root,
+    )
+
+
+def _sandbox_containers() -> list[str]:
+    result = subprocess.run(
+        ["docker", "ps", "-a", "--filter", "name=vda-sandbox-", "--format", "{{.Names}}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def test_build_command_enforces_isolation_and_resource_limits(sandbox_env: SandboxEnv) -> None:
+    command = sandbox_env.runner.build_command(sandbox_env.workspace_id, uuid4())
+
+    assert "--rm" in command
+    assert command[command.index("--network") + 1] == "none"
+    assert "--read-only" in command
+    assert command[command.index("--user") + 1] == f"10001:{os.getgid()}"
+    assert command[command.index("--cap-drop") + 1] == "ALL"
+    assert command[command.index("--security-opt") + 1] == "no-new-privileges"
+    assert command[command.index("--pids-limit") + 1] == "128"
+    assert command[command.index("--cpus") + 1] == "1.0"
+    assert command[command.index("--memory") + 1] == "512m"
+    assert command[command.index("--memory-swap") + 1] == "512m"
+    assert any("target=/data,readonly" in part for part in command)
+    assert any("target=/output" in part and "readonly" not in part for part in command)
+    assert command[-3:] == [SANDBOX_IMAGE, "python", "-"]
+
+
+def test_run_python_is_non_root_read_only_and_network_isolated(sandbox_env: SandboxEnv) -> None:
+    code = """
+import os
+import socket
+
+print("uid", os.getuid())
+print("data", open("/data/input.txt", encoding="utf-8").read())
+try:
+    open("/data/new.txt", "w", encoding="utf-8").write("x")
+    print("WRITE_OK")
+except OSError:
+    print("READ_ONLY")
+try:
+    socket.create_connection(("1.1.1.1", 80), timeout=1)
+    print("NETWORK_OK")
+except OSError:
+    print("NETWORK_BLOCKED")
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert result.exit_code == 0
+    assert result.timed_out is False
+    assert "uid 10001" in result.stdout
+    assert "data hello sandbox" in result.stdout
+    assert "READ_ONLY" in result.stdout
+    assert "WRITE_OK" not in result.stdout
+    assert "NETWORK_BLOCKED" in result.stdout
+    assert "NETWORK_OK" not in result.stdout
+
+
+def test_run_python_returns_structured_error_on_exception(sandbox_env: SandboxEnv) -> None:
+    code = 'print("before")\nraise ValueError("boom")\n'
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert result.exit_code != 0
+    assert result.timed_out is False
+    assert "before" in result.stdout
+    assert "ValueError: boom" in result.stderr
+
+
+def test_run_python_truncates_stdout_and_captures_chart_artifact(
+    sandbox_env: SandboxEnv,
+) -> None:
+    code = """
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+print("x" * 3000)
+fig, ax = plt.subplots()
+ax.plot([1, 2, 3], [1, 4, 9])
+fig.savefig("/output/chart.png")
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert result.exit_code == 0
+    assert len(result.stdout) == 2000
+    assert len(result.artifacts) == 1
+    artifact = result.artifacts[0]
+    assert artifact.name == "chart.png"
+    assert artifact.media_type == "image/png"
+    assert artifact.size_bytes > 0
+    assert artifact.path == f"{result.run_id}/chart.png"
+    saved_path = sandbox_env.artifact_root / str(sandbox_env.workspace_id) / artifact.path
+    assert saved_path.is_file()
+    assert saved_path.read_bytes().startswith(b"\x89PNG")
+
+
+def test_run_python_timeout_kills_and_removes_container(sandbox_env: SandboxEnv) -> None:
+    runner = SandboxRunner(
+        upload_dir=sandbox_env.upload_dir,
+        artifact_root=sandbox_env.artifact_root,
+        image=SANDBOX_IMAGE,
+        timeout_seconds=1.0,
+    )
+
+    result = runner.run_python(sandbox_env.workspace_id, "import time\ntime.sleep(10)\n")
+
+    assert result.timed_out is True
+    assert result.exit_code != 0
+    assert _sandbox_containers() == []
+
+
+def test_run_python_enforces_memory_limit(sandbox_env: SandboxEnv) -> None:
+    code = """
+try:
+    data = bytearray(700 * 1024 * 1024)
+    print("ALLOCATED", len(data))
+except MemoryError:
+    print("MEMORY_ERROR")
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert "ALLOCATED" not in result.stdout
+    assert result.exit_code != 0 or "MEMORY_ERROR" in result.stdout
+    assert _sandbox_containers() == []
+
+
+def test_run_python_does_not_expose_host_environment(
+    sandbox_env: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SANDBOX_SECRET_SENTINEL", "secret-value")
+    code = """
+import os
+print("SECRET" if "SANDBOX_SECRET_SENTINEL" in os.environ else "NO_SECRET")
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert result.exit_code == 0
+    assert "NO_SECRET" in result.stdout
+    assert "secret-value" not in result.stdout
+    assert _sandbox_containers() == []
