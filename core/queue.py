@@ -19,6 +19,8 @@ class IngestionJob:
 class JobQueue(Protocol):
     def enqueue(self, file_id: UUID, workspace_id: UUID) -> None: ...
 
+    def dequeue(self, timeout: int = 5) -> IngestionJob | None: ...
+
 
 class RedisJobQueue:
     def __init__(self, url: str) -> None:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 
-from core.models import FileRecord, FileStatus, Workspace
+from core.models import ChunkInsert, FileRecord, FileStatus, Workspace
 
 FILE_COLUMNS = (
     "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
@@ -96,6 +98,63 @@ def get_file(
         (_as_uuid(file_id), _as_uuid(workspace_id)),
     ).fetchone()
     return _file_from_row(row)
+
+
+def _vector_literal(embedding: list[float] | None) -> str | None:
+    if embedding is None:
+        return None
+    return "[" + ",".join(f"{value:.12g}" for value in embedding) + "]"
+
+
+def replace_chunks(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+    chunks: Sequence[ChunkInsert],
+) -> None:
+    workspace_uuid = _as_uuid(workspace_id)
+    file_uuid = _as_uuid(file_id)
+    conn.execute(
+        "DELETE FROM chunks WHERE workspace_id = %s AND file_id = %s",
+        (workspace_uuid, file_uuid),
+    )
+    for chunk in chunks:
+        conn.execute(
+            "INSERT INTO chunks "
+            "(id, workspace_id, file_id, page_number, section, chunk_index, content, "
+            "embedding, needs_ocr) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s)",
+            (
+                uuid4(),
+                workspace_uuid,
+                file_uuid,
+                chunk.page_number,
+                chunk.section,
+                chunk.chunk_index,
+                chunk.content,
+                _vector_literal(chunk.embedding),
+                chunk.needs_ocr,
+            ),
+        )
+
+
+def set_file_profile(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+    profile: dict[str, Any],
+) -> None:
+    conn.execute(
+        "UPDATE files SET profile = %s::jsonb, updated_at = now() "
+        "WHERE id = %s AND workspace_id = %s",
+        (
+            json.dumps(profile, ensure_ascii=False),
+            _as_uuid(file_id),
+            _as_uuid(workspace_id),
+        ),
+    )
 
 
 def set_file_status(

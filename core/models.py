@@ -17,6 +17,17 @@ class Workspace(BaseModel):
     created_at: datetime
 
 
+class ChunkInsert(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    page_number: int | None = None
+    section: str | None = None
+    chunk_index: int
+    content: str
+    embedding: list[float] | None = None
+    needs_ocr: bool = False
+
+
 class FileRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 

@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+import psycopg
+
+from core.ingestion.chunking import ChunkInput, chunk_document
+from core.ingestion.parsing import parse_document
+from core.ingestion.profiling import profile_spreadsheet, profile_summary_chunks
+from core.llm import Embedder
+from core.models import ChunkInsert
+from core.queue import IngestionJob
+from core.repository import (
+    get_file,
+    replace_chunks,
+    set_file_profile,
+    set_file_status,
+)
+from core.storage import FileStorage
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class IngestionOutcome:
+    file_id: UUID
+    status: Literal["ready", "failed"]
+    chunk_count: int = 0
+    error: str | None = None
+
+
+def _log(event: str, run_id: str, **fields: Any) -> None:
+    payload = {"event": event, "run_id": run_id, **fields}
+    logger.info(json.dumps(payload, ensure_ascii=False))
+
+
+def _embed_chunks(chunks: list[ChunkInput], embedder: Embedder) -> list[ChunkInsert]:
+    non_empty_indices = [index for index, chunk in enumerate(chunks) if chunk.content]
+    vectors: list[list[float]] = []
+    if non_empty_indices:
+        response = embedder.embed([chunks[index].content for index in non_empty_indices])
+        if len(response.vectors) != len(non_empty_indices):
+            raise ValueError("Embedder returned an unexpected number of vectors")
+        vectors = response.vectors
+
+    vector_iterator = iter(vectors)
+    inserts: list[ChunkInsert] = []
+    for chunk in chunks:
+        embedding = next(vector_iterator) if chunk.content else None
+        inserts.append(
+            ChunkInsert(
+                page_number=chunk.page_number,
+                section=chunk.section,
+                chunk_index=chunk.chunk_index,
+                content=chunk.content,
+                embedding=embedding,
+                needs_ocr=chunk.needs_ocr,
+            )
+        )
+    return inserts
+
+
+def process_ingestion_job(
+    conn: psycopg.Connection[Any],
+    *,
+    job: IngestionJob,
+    storage: FileStorage,
+    embedder: Embedder,
+) -> IngestionOutcome:
+    run_id = uuid4().hex
+    started_at = time.monotonic()
+    _log(
+        "ingestion_started",
+        run_id,
+        file_id=str(job.file_id),
+        workspace_id=str(job.workspace_id),
+    )
+
+    file_record = get_file(conn, workspace_id=job.workspace_id, file_id=job.file_id)
+    if file_record is None:
+        error = "Không tìm thấy tệp trong không gian làm việc"
+        logger.error(
+            json.dumps(
+                {
+                    "event": "ingestion_failed",
+                    "run_id": run_id,
+                    "file_id": str(job.file_id),
+                    "workspace_id": str(job.workspace_id),
+                    "error": error,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return IngestionOutcome(file_id=job.file_id, status="failed", error=error)
+
+    try:
+        set_file_status(
+            conn,
+            workspace_id=job.workspace_id,
+            file_id=job.file_id,
+            status="processing",
+            error_message=None,
+        )
+        conn.commit()
+
+        path = storage.resolve(file_record.storage_path)
+        profile_payload: dict[str, Any] | None = None
+        if file_record.file_type in {"xlsx", "csv"}:
+            profile = profile_spreadsheet(path, file_record.file_type)
+            chunk_inputs = profile_summary_chunks(profile)
+            profile_payload = profile.model_dump()
+        elif file_record.file_type in {"pdf", "docx"}:
+            parsed = parse_document(path, file_record.file_type)
+            chunk_inputs = chunk_document(parsed)
+        else:
+            raise ValueError(f"Định dạng tệp không được hỗ trợ: {file_record.file_type}")
+
+        chunk_inserts = _embed_chunks(chunk_inputs, embedder)
+
+        with conn.transaction():
+            replace_chunks(
+                conn,
+                workspace_id=job.workspace_id,
+                file_id=job.file_id,
+                chunks=chunk_inserts,
+            )
+            if profile_payload is not None:
+                set_file_profile(
+                    conn,
+                    workspace_id=job.workspace_id,
+                    file_id=job.file_id,
+                    profile=profile_payload,
+                )
+            set_file_status(
+                conn,
+                workspace_id=job.workspace_id,
+                file_id=job.file_id,
+                status="ready",
+                error_message=None,
+            )
+
+        elapsed = round(time.monotonic() - started_at, 3)
+        _log(
+            "ingestion_completed",
+            run_id,
+            file_id=str(job.file_id),
+            workspace_id=str(job.workspace_id),
+            chunk_count=len(chunk_inserts),
+            duration_seconds=elapsed,
+        )
+        return IngestionOutcome(
+            file_id=job.file_id,
+            status="ready",
+            chunk_count=len(chunk_inserts),
+        )
+    except Exception as exc:
+        conn.rollback()
+        error = f"Không thể xử lý tệp: {exc}"[:500]
+        try:
+            set_file_status(
+                conn,
+                workspace_id=job.workspace_id,
+                file_id=job.file_id,
+                status="failed",
+                error_message=error,
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            logger.exception(
+                json.dumps(
+                    {
+                        "event": "ingestion_failed_to_mark_failed",
+                        "run_id": run_id,
+                        "file_id": str(job.file_id),
+                        "workspace_id": str(job.workspace_id),
+                    }
+                )
+            )
+        elapsed = round(time.monotonic() - started_at, 3)
+        logger.error(
+            json.dumps(
+                {
+                    "event": "ingestion_failed",
+                    "run_id": run_id,
+                    "file_id": str(job.file_id),
+                    "workspace_id": str(job.workspace_id),
+                    "error": error,
+                    "duration_seconds": elapsed,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return IngestionOutcome(file_id=job.file_id, status="failed", error=error)
