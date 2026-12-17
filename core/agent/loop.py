@@ -10,8 +10,9 @@ import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.agent.prompts import SYSTEM_PROMPT, verifier_retry_message
+from core.agent.self_check import self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
-from core.agent.verifier import REFUSAL_ANSWER, VerifierResult, verify_answer
+from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
 from core.llm import ChatMessage, LLMClient
 from core.repository import append_agent_trace, create_run_log, finish_run_log
 from core.retrieval.hybrid import RetrievedChunk
@@ -231,7 +232,7 @@ class Agent:
             if not response.tool_calls:
                 answer_text = response.content.strip()
                 verifier_attempts += 1
-                verifier = verify_answer(
+                verifier = self_check_answer(
                     answer=answer_text,
                     citations=[],
                     artifacts=[],
@@ -286,7 +287,7 @@ class Agent:
                         "Artifact",
                     )
                     verifier_attempts += 1
-                    verifier = verify_answer(
+                    verifier = self_check_answer(
                         answer=answer_text,
                         citations=citations,
                         artifacts=artifacts,
