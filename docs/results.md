@@ -36,3 +36,24 @@ Total cost: 0.0
 - OpenCode Go returned `cost_usd = 0.0` for these subscription calls; token counts are recorded instead.
 - Sandbox fixes discovered during evaluation are included in commit `745cb4e`: workspace files are mounted at `/data` under their original filenames, and `openpyxl` is installed so `pandas.read_excel` works.
 - Phase 2 will use these traces for failure analysis and address tool-call efficiency, self-checking, citation precision, and latency.
+
+## Phase 1 failure analysis
+
+Analysed the held-back run at commit `745cb4e` (15 questions, 3 runs each):
+
+| Question type | Runs | Correct | Hit tool-call limit |
+|---|---:|---:|---:|
+| Document lookup | 12 | 12 | 0 |
+| Calculation | 12 | 1 | 11 |
+| Mixed | 15 | 3 | 12 |
+| Unanswerable | 6 | 6 | 0 |
+
+Main causes found in `agent_traces`:
+
+1. **Calculation and mixed runs over-explore.** The model calls `list_files`, `describe_table`, `search_documents`, and several exploratory `run_python` calls before calling `final_answer`; 23 of 27 calculation/mixed runs hit the 12-call limit.
+2. **Sandbox path friction amplified the problem.** Early traces failed because `/data` used UUID filenames and the sandbox image lacked `openpyxl`; both were fixed during the phase 1 evaluation commit (`745cb4e`). Remaining traces still show repeated verification/exploration calls.
+3. **Over-citation lowers citation correctness.** The model cites several search passages per answer, while the metric counts only cited passages from the expected source file/page.
+4. **Unanswerable questions now refuse correctly** (6/6) once the model stops exploring and calls `final_answer` with the exact refusal.
+5. **Latency and token cost follow from tool-call count.** Median latency is 34.15s and average tokens 42,446.9 per run.
+
+Phase 2 priorities: shorten prompts and tool outputs, add a deterministic self-check pass, improve OCR/PDF-table ingestion, add data-cleaning confirmation and feedback, then rerun the held-back split.
