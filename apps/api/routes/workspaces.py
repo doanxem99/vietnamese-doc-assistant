@@ -1,15 +1,29 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
+from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 
 from apps.api.config import Settings
-from apps.api.dependencies import get_db, get_queue, get_settings, get_storage
+from apps.api.dependencies import (
+    get_db,
+    get_embedder,
+    get_llm,
+    get_queue,
+    get_sandbox_runner,
+    get_settings,
+    get_storage,
+)
+from core.agent.loop import Agent
+from core.agent.tools import WorkspaceToolkit
 from core.models import FileRecord, Workspace
 from core.queue import JobQueue
 from core.repository import (
@@ -17,10 +31,12 @@ from core.repository import (
     get_file,
     get_workspace,
     list_files,
+    list_workspaces,
     reset_failed_file_for_retry,
     set_file_status,
 )
 from core.repository import create_workspace as insert_workspace
+from core.retrieval.hybrid import get_chunk
 from core.storage import ALLOWED_EXTENSIONS, FileStorage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -46,6 +62,29 @@ class WorkspaceCreate(BaseModel):
         return stripped
 
 
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1)
+    conversation_id: UUID | None = None
+
+    @field_validator("question")
+    @classmethod
+    def strip_question(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Câu hỏi không được để trống")
+        return stripped
+
+
+def _sse(event_name: str, data: dict[str, Any]) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _chunk_answer(answer: str, size: int = 160) -> list[str]:
+    if not answer:
+        return [""]
+    return [answer[index : index + size] for index in range(0, len(answer), size)]
+
+
 def _validate_signature(extension: str, content: bytes) -> None:
     if extension == ".pdf" and not content.startswith(b"%PDF-"):
         raise HTTPException(status_code=400, detail=INVALID_CONTENT_ERROR)
@@ -67,6 +106,13 @@ def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
     if not chunks:
         raise HTTPException(status_code=400, detail=EMPTY_FILE_ERROR)
     return bytes(chunks)
+
+
+@router.get("", response_model=list[Workspace])
+def list_workspaces_endpoint(
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> list[Workspace]:
+    return list_workspaces(db)
 
 
 @router.post("", response_model=Workspace, status_code=status.HTTP_201_CREATED)
@@ -195,3 +241,96 @@ def retry_file_endpoint(
         raise HTTPException(status_code=503, detail=QUEUE_ERROR) from exc
 
     return updated
+
+
+@router.post("/{workspace_id}/questions")
+def ask_question_endpoint(
+    workspace_id: UUID,
+    payload: AskRequest,
+    request: Request,
+) -> StreamingResponse:
+    settings: Settings = request.app.state.settings
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        if get_workspace(conn, workspace_id) is None:
+            raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+
+    llm = get_llm(request)
+    embedder = get_embedder(request)
+    sandbox_runner = get_sandbox_runner(request)
+    question = payload.question
+
+    def event_stream() -> Iterator[str]:
+        try:
+            with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+                toolkit = WorkspaceToolkit(
+                    conn=conn,
+                    workspace_id=workspace_id,
+                    embedder=embedder,
+                    sandbox_runner=sandbox_runner,
+                )
+                agent = Agent(
+                    llm=llm,
+                    toolkit=toolkit,
+                    conn=conn,
+                    workspace_id=workspace_id,
+                    conversation_id=payload.conversation_id,
+                )
+                result = agent.run(question)
+                for piece in _chunk_answer(result.answer):
+                    yield _sse("answer_delta", {"text": piece})
+
+                citations: list[dict[str, Any]] = []
+                for citation_id in result.citations:
+                    chunk = get_chunk(
+                        conn,
+                        workspace_id=workspace_id,
+                        chunk_id=citation_id,
+                    )
+                    if chunk is None:
+                        citations.append(
+                            {
+                                "chunk_id": str(citation_id),
+                                "file_id": None,
+                                "file_name": None,
+                                "page_number": None,
+                                "section": None,
+                                "text": None,
+                            }
+                        )
+                    else:
+                        citations.append(
+                            {
+                                "chunk_id": str(chunk.chunk_id),
+                                "file_id": str(chunk.file_id),
+                                "file_name": chunk.file_name,
+                                "page_number": chunk.page_number,
+                                "section": chunk.section,
+                                "text": chunk.text[:1500],
+                            }
+                        )
+                yield _sse("citations", {"citations": citations})
+                yield _sse(
+                    "artifacts",
+                    {"artifacts": [{"run_id": str(run_id)} for run_id in result.artifacts]},
+                )
+                yield _sse(
+                    "done",
+                    {
+                        "run_id": str(result.run_id),
+                        "answer": result.answer,
+                        "verifier_passed": result.verifier_passed,
+                        "verifier_errors": result.verifier_errors,
+                        "limit_reached": result.limit_reached,
+                        "refusal": result.refusal,
+                        "total_tokens": result.total_tokens,
+                        "total_seconds": result.total_seconds,
+                    },
+                )
+        except Exception:
+            yield _sse("error", {"message": "Không thể xử lý câu hỏi. Vui lòng thử lại."})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

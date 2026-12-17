@@ -14,6 +14,8 @@ class Settings(BaseModel):
     database_url: str = "postgresql://app:app@db:5432/vietnamese_doc_assistant"
     redis_url: str = "redis://redis:6379/0"
     upload_dir: Path = Path("/data/uploads")
+    artifact_root: Path = Path("/data/artifacts")
+    sandbox_image: str = "vda-sandbox:local"
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
 
     @classmethod
@@ -25,4 +27,6 @@ class Settings(BaseModel):
             ),
             redis_url=os.environ.get("REDIS_URL", "redis://redis:6379/0"),
             upload_dir=Path(os.environ.get("UPLOAD_DIR", "/data/uploads")),
+            artifact_root=Path(os.environ.get("ARTIFACT_ROOT", "/data/artifacts")),
+            sandbox_image=os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local"),
         )
