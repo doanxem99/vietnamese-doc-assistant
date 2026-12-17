@@ -1,6 +1,6 @@
 "use client";
 
-import type { ArtifactRef, Citation } from "@/lib/api";
+import { apiUrl, type ArtifactRef, type Citation } from "@/lib/api";
 
 export type ChatMessage = {
   id: string;
@@ -69,6 +69,89 @@ function AnswerText({
         );
       })}
     </p>
+  );
+}
+
+function ArtifactPanels({ artifacts }: { artifacts: ArtifactRef[] }) {
+  return (
+    <div className="mt-2 space-y-2">
+      {artifacts.map((artifact, index) => {
+        const files = artifact.files ?? [];
+        const images = files.filter((file) =>
+          file.media_type.startsWith("image/"),
+        );
+        return (
+          <div
+            key={artifact.run_id}
+            className="rounded-md border border-line bg-bg p-2"
+          >
+            {images.map((file) => (
+              <figure key={file.name} className="mb-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={apiUrl(file.url)}
+                  alt={`Biểu đồ ${file.name}`}
+                  className="max-h-72 max-w-full rounded border border-line bg-surface"
+                />
+                <figcaption className="mt-1 text-[11px] text-muted tabular-nums">
+                  {file.name}
+                </figcaption>
+              </figure>
+            ))}
+            <details>
+              <summary className="min-h-8 cursor-pointer py-1 text-xs font-semibold text-ink">
+                Mã Python và kết quả
+                {artifacts.length > 1 ? ` ${index + 1}` : ""}
+              </summary>
+              <div className="mt-1 space-y-2">
+                {artifact.code ? (
+                  <div>
+                    <p className="text-[11px] font-medium text-muted">
+                      Mã Python
+                    </p>
+                    <pre className="mt-1 max-h-60 overflow-auto rounded bg-surface p-2 text-[11px] leading-relaxed text-ink">
+                      <code>{artifact.code}</code>
+                    </pre>
+                  </div>
+                ) : null}
+                {artifact.stdout ? (
+                  <div>
+                    <p className="text-[11px] font-medium text-muted">
+                      Kết quả
+                    </p>
+                    <pre className="mt-1 max-h-40 overflow-auto rounded bg-surface p-2 text-[11px] leading-relaxed whitespace-pre-wrap text-ink">
+                      {artifact.stdout}
+                    </pre>
+                  </div>
+                ) : null}
+                {artifact.stderr ? (
+                  <div>
+                    <p className="text-[11px] font-medium text-danger-ink">
+                      Lỗi
+                    </p>
+                    <pre className="mt-1 max-h-32 overflow-auto rounded bg-danger-bg p-2 text-[11px] leading-relaxed whitespace-pre-wrap text-danger-ink">
+                      {artifact.stderr}
+                    </pre>
+                  </div>
+                ) : null}
+                {files.length > 0 ? (
+                  <ul className="flex flex-wrap gap-1.5">
+                    {files.map((file) => (
+                      <li
+                        key={file.name}
+                        className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-muted tabular-nums"
+                      >
+                        {file.name}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </details>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -143,12 +226,18 @@ export function ChatPanel({
                   </p>
                 ) : (
                   <>
-                    <AnswerText
-                      content={message.content}
-                      citations={message.citations}
-                      onCitationSelect={onCitationSelect}
-                      selectedCitationId={selectedCitationId}
-                    />
+                    {message.refusal ? (
+                      <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium text-warn-ink">
+                        {message.content}
+                      </p>
+                    ) : (
+                      <AnswerText
+                        content={message.content}
+                        citations={message.citations}
+                        onCitationSelect={onCitationSelect}
+                        selectedCitationId={selectedCitationId}
+                      />
+                    )}
                     {message.pending ? (
                       <p className="mt-1 text-[11px] text-muted" role="status">
                         Đang nhận câu trả lời...
@@ -174,6 +263,9 @@ export function ChatPanel({
                           </button>
                         ))}
                       </div>
+                    ) : null}
+                    {message.artifacts.length > 0 ? (
+                      <ArtifactPanels artifacts={message.artifacts} />
                     ) : null}
                     {message.error ? (
                       <p

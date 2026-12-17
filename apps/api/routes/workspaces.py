@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 
@@ -23,7 +23,7 @@ from apps.api.dependencies import (
     get_settings,
     get_storage,
 )
-from core.agent.loop import Agent
+from core.agent.loop import Agent, AgentRunResult
 from core.agent.tools import WorkspaceToolkit
 from core.models import FileRecord, Workspace
 from core.queue import JobQueue
@@ -85,6 +85,61 @@ def _chunk_answer(answer: str, size: int = 160) -> list[str]:
     if not answer:
         return [""]
     return [answer[index : index + size] for index in range(0, len(answer), size)]
+
+
+def _artifact_payloads(
+    result: AgentRunResult,
+    workspace_id: UUID,
+) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
+    for artifact_run_id in result.artifacts:
+        code = ""
+        stdout = ""
+        stderr = ""
+        files: list[dict[str, Any]] = []
+        for step in result.steps:
+            if step.tool_name != "run_python":
+                continue
+            try:
+                parsed = json.loads(step.result)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(parsed, dict) or parsed.get("run_id") != str(artifact_run_id):
+                continue
+            raw_code = step.arguments.get("code")
+            code = raw_code if isinstance(raw_code, str) else ""
+            stdout = str(parsed.get("stdout", ""))
+            stderr = str(parsed.get("stderr", ""))
+            raw_files = parsed.get("artifacts", [])
+            if isinstance(raw_files, list):
+                for item in raw_files:
+                    if not isinstance(item, dict):
+                        continue
+                    name = item.get("name")
+                    if not isinstance(name, str) or not name:
+                        continue
+                    files.append(
+                        {
+                            "name": name,
+                            "path": str(item.get("path", name)),
+                            "media_type": str(item.get("media_type", "application/octet-stream")),
+                            "size_bytes": int(item.get("size_bytes", 0)),
+                            "url": (
+                                f"/workspaces/{workspace_id}/artifacts/{artifact_run_id}/{name}"
+                            ),
+                        }
+                    )
+            break
+        payloads.append(
+            {
+                "run_id": str(artifact_run_id),
+                "code": code,
+                "stdout": stdout,
+                "stderr": stderr,
+                "files": files,
+            }
+        )
+    return payloads
 
 
 def _validate_signature(extension: str, content: bytes) -> None:
@@ -313,7 +368,7 @@ def ask_question_endpoint(
                 yield _sse("citations", {"citations": citations})
                 yield _sse(
                     "artifacts",
-                    {"artifacts": [{"run_id": str(run_id)} for run_id in result.artifacts]},
+                    {"artifacts": _artifact_payloads(result, workspace_id)},
                 )
                 yield _sse(
                     "done",
@@ -337,3 +392,24 @@ def ask_question_endpoint(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/{workspace_id}/artifacts/{run_id}/{file_path:path}")
+def get_artifact_endpoint(
+    workspace_id: UUID,
+    run_id: UUID,
+    file_path: str,
+    request: Request,
+) -> FileResponse:
+    settings: Settings = request.app.state.settings
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        if get_workspace(conn, workspace_id) is None:
+            raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    base = (settings.artifact_root / str(workspace_id) / str(run_id)).resolve()
+    raw_target = base / file_path
+    if raw_target.is_symlink():
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp đầu ra")
+    target = raw_target.resolve()
+    if base not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp đầu ra")
+    return FileResponse(target)

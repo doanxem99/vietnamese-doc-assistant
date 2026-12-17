@@ -27,9 +27,25 @@ export type Citation = {
   text: string | null;
 };
 
+export type ArtifactFile = {
+  name: string;
+  path: string;
+  media_type: string;
+  size_bytes: number;
+  url: string;
+};
+
 export type ArtifactRef = {
   run_id: string;
+  code?: string;
+  stdout?: string;
+  stderr?: string;
+  files?: ArtifactFile[];
 };
+
+export function apiUrl(path: string): string {
+  return path.startsWith("http") ? path : `${API_BASE}${path}`;
+}
 
 export type DonePayload = {
   run_id: string;
