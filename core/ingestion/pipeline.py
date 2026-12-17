@@ -8,9 +8,11 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import psycopg
+import pymupdf
 
 from core.ingestion.chunking import ChunkInput, chunk_document
-from core.ingestion.parsing import parse_document
+from core.ingestion.ocr import OcrEngine
+from core.ingestion.parsing import ParsedDocument, ParsedPage, parse_document
 from core.ingestion.profiling import profile_spreadsheet, profile_summary_chunks
 from core.llm import Embedder
 from core.models import ChunkInsert
@@ -65,12 +67,39 @@ def _embed_chunks(chunks: list[ChunkInput], embedder: Embedder) -> list[ChunkIns
     return inserts
 
 
+def _apply_ocr(
+    path: Any,
+    document: ParsedDocument,
+    ocr_engine: OcrEngine,
+) -> ParsedDocument:
+    if not any(page.needs_ocr for page in document.pages):
+        return document
+    pages: list[ParsedPage] = []
+    with pymupdf.open(path) as pdf:
+        for page in document.pages:
+            if not page.needs_ocr:
+                pages.append(page)
+                continue
+            try:
+                pdf_page = pdf[page.page_number - 1]
+                pixmap = pdf_page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
+                text = ocr_engine.extract_text(pixmap.tobytes("png")).strip()
+            except Exception:
+                text = ""
+            if text:
+                pages.append(ParsedPage(page_number=page.page_number, text=text, needs_ocr=False))
+            else:
+                pages.append(page)
+    return ParsedDocument(pages=pages)
+
+
 def process_ingestion_job(
     conn: psycopg.Connection[Any],
     *,
     job: IngestionJob,
     storage: FileStorage,
     embedder: Embedder,
+    ocr_engine: OcrEngine | None = None,
 ) -> IngestionOutcome:
     run_id = uuid4().hex
     started_at = time.monotonic()
@@ -116,6 +145,8 @@ def process_ingestion_job(
             profile_payload = profile.model_dump()
         elif file_record.file_type in {"pdf", "docx"}:
             parsed = parse_document(path, file_record.file_type)
+            if ocr_engine is not None:
+                parsed = _apply_ocr(path, parsed, ocr_engine)
             chunk_inputs = chunk_document(parsed)
         else:
             raise ValueError(f"Định dạng tệp không được hỗ trợ: {file_record.file_type}")

@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 
 from apps.api.config import Settings
 from core.db import run_migrations
+from core.ingestion.ocr import create_default_ocr_engine
 from core.ingestion.pipeline import IngestionOutcome, process_ingestion_job
 from core.llm import Embedder, OpenCodeGoClient, OpenCodeGoConfig
 from core.queue import JobQueue, RedisJobQueue
@@ -29,6 +30,7 @@ class Worker:
         self._queue: JobQueue = queue or RedisJobQueue(settings.redis_url)
         self._storage = storage or FileStorage(settings.upload_dir)
         self._embedder: Embedder = embedder or OpenCodeGoClient(OpenCodeGoConfig.from_env())
+        self._ocr_engine = create_default_ocr_engine()
 
     def process_next_job(self, timeout: int = 1) -> IngestionOutcome | None:
         job = self._queue.dequeue(timeout=timeout)
@@ -40,6 +42,7 @@ class Worker:
                 job=job,
                 storage=self._storage,
                 embedder=self._embedder,
+                ocr_engine=self._ocr_engine,
             )
 
     def run_forever(self) -> None:
