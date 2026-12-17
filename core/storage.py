@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import UUID
+
+ALLOWED_EXTENSIONS: dict[str, str] = {
+    ".pdf": "pdf",
+    ".docx": "docx",
+    ".xlsx": "xlsx",
+    ".csv": "csv",
+}
+
+
+class FileStorage:
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    def save(
+        self,
+        *,
+        workspace_id: UUID,
+        file_id: UUID,
+        extension: str,
+        content: bytes,
+    ) -> str:
+        if extension not in ALLOWED_EXTENSIONS:
+            raise ValueError("Unsupported file extension")
+        relative_path = Path(str(workspace_id)) / f"{file_id}{extension}"
+        target = self.resolve(relative_path.as_posix())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        return relative_path.as_posix()
+
+    def resolve(self, relative_path: str) -> Path:
+        root = self._root.resolve()
+        target = (root / relative_path).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError("Invalid storage path")
+        return target

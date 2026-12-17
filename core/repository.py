@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+
+from core.models import FileRecord, FileStatus, Workspace
+
+FILE_COLUMNS = (
+    "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
+    "status, error_message, created_at, updated_at"
+)
+
+
+def _as_uuid(value: UUID | str) -> UUID:
+    return value if isinstance(value, UUID) else UUID(value)
+
+
+def _file_from_row(row: dict[str, Any] | None) -> FileRecord | None:
+    if row is None:
+        return None
+    return FileRecord.model_validate(row)
+
+
+def create_workspace(conn: psycopg.Connection[Any], name: str) -> Workspace:
+    row = conn.execute(
+        "INSERT INTO workspaces (id, name) VALUES (%s, %s) RETURNING id, name, created_at",
+        (uuid4(), name),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Workspace insert returned no row")
+    return Workspace.model_validate(row)
+
+
+def get_workspace(
+    conn: psycopg.Connection[Any],
+    workspace_id: UUID | str,
+) -> Workspace | None:
+    row = conn.execute(
+        "SELECT id, name, created_at FROM workspaces WHERE id = %s",
+        (_as_uuid(workspace_id),),
+    ).fetchone()
+    return Workspace.model_validate(row) if row is not None else None
+
+
+def create_file(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    original_name: str,
+    file_type: str,
+    size_bytes: int,
+    storage_path: str,
+    file_id: UUID | None = None,
+) -> FileRecord:
+    row = conn.execute(
+        "INSERT INTO files "
+        "(id, workspace_id, original_name, file_type, size_bytes, storage_path, status) "
+        "VALUES (%s, %s, %s, %s, %s, %s, 'queued') "
+        f"RETURNING {FILE_COLUMNS}",
+        (
+            file_id or uuid4(),
+            _as_uuid(workspace_id),
+            original_name,
+            file_type,
+            size_bytes,
+            storage_path,
+        ),
+    ).fetchone()
+    file_record = _file_from_row(row)
+    if file_record is None:
+        raise RuntimeError("File insert returned no row")
+    return file_record
+
+
+def list_files(
+    conn: psycopg.Connection[Any],
+    workspace_id: UUID | str,
+) -> list[FileRecord]:
+    rows = conn.execute(
+        f"SELECT {FILE_COLUMNS} FROM files WHERE workspace_id = %s ORDER BY created_at, id",
+        (_as_uuid(workspace_id),),
+    ).fetchall()
+    return [FileRecord.model_validate(row) for row in rows]
+
+
+def get_file(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+) -> FileRecord | None:
+    row = conn.execute(
+        f"SELECT {FILE_COLUMNS} FROM files WHERE id = %s AND workspace_id = %s",
+        (_as_uuid(file_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return _file_from_row(row)
+
+
+def set_file_status(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+    status: FileStatus,
+    error_message: str | None = None,
+) -> FileRecord | None:
+    row = conn.execute(
+        "UPDATE files SET status = %s, error_message = %s, updated_at = now() "
+        "WHERE id = %s AND workspace_id = %s "
+        f"RETURNING {FILE_COLUMNS}",
+        (
+            status,
+            error_message,
+            _as_uuid(file_id),
+            _as_uuid(workspace_id),
+        ),
+    ).fetchone()
+    return _file_from_row(row)
+
+
+def reset_failed_file_for_retry(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+) -> FileRecord | None:
+    row = conn.execute(
+        "UPDATE files SET status = 'queued', error_message = NULL, updated_at = now() "
+        "WHERE id = %s AND workspace_id = %s AND status = 'failed' "
+        f"RETURNING {FILE_COLUMNS}",
+        (_as_uuid(file_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return _file_from_row(row)
