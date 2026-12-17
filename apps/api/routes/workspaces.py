@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any
@@ -40,6 +41,7 @@ from core.retrieval.hybrid import get_chunk
 from core.storage import ALLOWED_EXTENSIONS, FileStorage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_ERROR = "Tệp vượt quá giới hạn 20 MB"
 INVALID_TYPE_ERROR = "Định dạng tệp không được hỗ trợ"
@@ -327,6 +329,7 @@ def ask_question_endpoint(
                     },
                 )
         except Exception:
+            logger.exception("Question stream failed for workspace %s", workspace_id)
             yield _sse("error", {"message": "Không thể xử lý câu hỏi. Vui lòng thử lại."})
 
     return StreamingResponse(
