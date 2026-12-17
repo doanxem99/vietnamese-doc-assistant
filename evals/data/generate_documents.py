@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import zipfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +9,7 @@ import pymupdf
 from docx import Document
 from docx.document import Document as DocxDocument
 
+from evals.data.archive import normalize_office_zip
 from evals.data.catalog import (
     COMPANY_ADDRESS,
     COMPANY_EMAIL,
@@ -451,17 +451,6 @@ def _generate_policy(output_dir: Path) -> Path:
     return path
 
 
-def _normalize_docx_zip(path: Path) -> None:
-    with zipfile.ZipFile(path, "r") as source:
-        entries = [(info, source.read(info.filename)) for info in source.infolist()]
-    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as target:
-        for info, data in entries:
-            fixed_info = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
-            fixed_info.compress_type = zipfile.ZIP_DEFLATED
-            fixed_info.external_attr = info.external_attr
-            target.writestr(fixed_info, data)
-
-
 def _generate_supplier_contract(output_dir: Path) -> Path:
     document: DocxDocument = Document()
     document.core_properties.title = "Hợp đồng cung cấp hàng hóa"
@@ -519,7 +508,7 @@ def _generate_supplier_contract(output_dir: Path) -> Path:
 
     path = output_dir / "supplier_contract_viet_xanh.docx"
     document.save(str(path))
-    _normalize_docx_zip(path)
+    normalize_office_zip(path)
     return path
 
 
