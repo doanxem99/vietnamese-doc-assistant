@@ -9,6 +9,7 @@ RUN pip install --no-cache-dir \
     "pandas>=2.2" \
     "numpy>=2.0" \
     "matplotlib>=3.9" \
+    "openpyxl>=3.1" \
     && groupadd --gid 10001 sandbox \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin sandbox
 
