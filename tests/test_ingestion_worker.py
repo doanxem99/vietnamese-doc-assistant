@@ -306,6 +306,60 @@ def test_spreadsheet_ingestion_stores_profile_and_summary_chunks(
     queue.close()
 
 
+def test_scanned_invoice_uses_ocr_engine_when_available(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    sample_files: Path,
+) -> None:
+    from core.queue import IngestionJob
+
+    class FakeOcr:
+        def extract_text(self, image_bytes: bytes) -> str:
+            assert image_bytes
+            return "Hóa đơn HD-2026-001 tổng cộng 1.234.567 đồng"
+
+    workspace = create_workspace(db_conn, "OCR engine workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "invoice_HD-2026-001.pdf").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".pdf",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="invoice_HD-2026-001.pdf",
+        file_type="pdf",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+        ocr_engine=FakeOcr(),
+    )
+
+    assert outcome.status == "ready"
+    chunks = db_conn.execute(
+        "SELECT content, needs_ocr, embedding IS NOT NULL AS has_embedding "
+        "FROM chunks WHERE file_id = %s",
+        (record.id,),
+    ).fetchall()
+    assert len(chunks) == 1
+    assert "1234567" in chunks[0]["content"]
+    assert chunks[0]["needs_ocr"] is False
+    assert chunks[0]["has_embedding"] is True
+
+
 def test_process_ingestion_job_missing_file_returns_failed(
     db_conn: psycopg.Connection[dict[str, Any]],
     upload_dir: Path,
