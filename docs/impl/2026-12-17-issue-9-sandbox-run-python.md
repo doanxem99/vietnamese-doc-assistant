@@ -43,9 +43,10 @@ Plan path: `PROJECT_BRIEF.md` and GitHub issue #9.
 
 ## Verification results
 
-- `.venv/bin/python -m pytest -q`: 84 passed, 1 skipped (live LLM opt-in) with Docker, PostgreSQL/pgvector, and Redis.
+- `.venv/bin/python -m pytest -q`: 85 passed, 1 skipped (live LLM opt-in) with Docker, PostgreSQL/pgvector, and Redis.
 - `.venv/bin/python -m ruff check .`, `ruff format --check .`, and `mypy apps core evals tests` pass.
-- Docker integration tests prove non-root uid 10001, read-only `/data`, blocked network, timeout container removal, stdout truncation to 2,000 chars, matplotlib chart artifact capture, and host environment isolation.
+- Docker integration tests prove non-root uid 10001, read-only `/data`, blocked network, memory limit enforcement (swap disabled), timeout container removal, stdout truncation to 2,000 chars, matplotlib chart artifact capture, and host environment isolation.
+- Artifact collection does not follow symlinks; artifact directory is group-writable `0o770` using host gid instead of `0o777`; timeout stderr always keeps the timeout message.
 - CI Python job builds `vda-sandbox:local` before running tests.
 
 ## Accepted risks and shortcuts

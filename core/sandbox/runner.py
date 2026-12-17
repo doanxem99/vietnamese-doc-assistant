@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import mimetypes
+import os
 import subprocess
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -9,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 MAX_STDOUT_CHARS = 2000
 DEFAULT_SANDBOX_IMAGE = "vda-sandbox:local"
+SANDBOX_UID = 10001
+# Group-writable only: the container runs as uid 10001 with the host process gid.
+ARTIFACT_DIR_MODE = 0o770
 
 
 class SandboxArtifact(BaseModel):
@@ -31,12 +35,10 @@ class RunPythonResult(BaseModel):
     artifacts: list[SandboxArtifact] = Field(default_factory=list)
 
 
-def _as_text(value: str | bytes | None) -> str:
+def _decode(value: bytes | None) -> str:
     if value is None:
         return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
+    return value.decode("utf-8", errors="replace")
 
 
 class SandboxRunner:
@@ -85,7 +87,7 @@ class SandboxRunner:
             "none",
             "--read-only",
             "--user",
-            "10001:10001",
+            f"{SANDBOX_UID}:{os.getgid()}",
             "--cap-drop",
             "ALL",
             "--security-opt",
@@ -95,6 +97,8 @@ class SandboxRunner:
             "--cpus",
             str(self._cpu_limit),
             "--memory",
+            self._memory_limit,
+            "--memory-swap",
             self._memory_limit,
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m",
@@ -119,7 +123,9 @@ class SandboxRunner:
         data_dir.mkdir(parents=True, exist_ok=True)
         artifact_dir = self._artifact_dir(workspace_id, run_id)
         artifact_dir.mkdir(parents=True, exist_ok=True)
-        artifact_dir.chmod(0o777)
+        if artifact_dir.is_symlink():
+            raise RuntimeError("Artifact directory must not be a symlink")
+        artifact_dir.chmod(ARTIFACT_DIR_MODE)
 
         command = self.build_command(workspace_id, run_id)
         container_name = self._container_name(run_id)
@@ -127,22 +133,22 @@ class SandboxRunner:
         try:
             completed = subprocess.run(
                 command,
-                input=code,
-                text=True,
+                input=code.encode("utf-8"),
                 capture_output=True,
                 timeout=self._timeout_seconds,
                 check=False,
             )
-            stdout = completed.stdout or ""
-            stderr = completed.stderr or ""
+            stdout = _decode(completed.stdout)
+            stderr = _decode(completed.stderr)
             exit_code = completed.returncode
         except subprocess.TimeoutExpired as exc:
             self._remove_container(container_name)
             timed_out = True
-            stdout = _as_text(exc.stdout)
-            stderr = _as_text(exc.stderr)
+            stdout = _decode(exc.stdout)
             timeout_message = "Thời gian thực thi vượt quá giới hạn."
-            stderr = f"{stderr}\n{timeout_message}".strip()
+            raw_stderr = _decode(exc.stderr)
+            max_prefix = max(0, MAX_STDOUT_CHARS - len(timeout_message) - 1)
+            stderr = f"{raw_stderr[:max_prefix]}\n{timeout_message}".strip()
             exit_code = -1
 
         artifacts = self._collect_artifacts(workspace_id, run_id, artifact_dir)
@@ -165,7 +171,25 @@ class SandboxRunner:
         )
 
     @staticmethod
+    def _iter_regular_files(root: Path) -> list[Path]:
+        # Container is stopped before collection; never follow symlinks from the output mount.
+        files: list[Path] = []
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        files.append(Path(entry.path))
+        return sorted(files)
+
+    @classmethod
     def _collect_artifacts(
+        cls,
         workspace_id: UUID,
         run_id: UUID,
         artifact_dir: Path,
@@ -174,14 +198,11 @@ class SandboxRunner:
         artifacts: list[SandboxArtifact] = []
         if not artifact_dir.exists():
             return artifacts
-        root = artifact_dir.resolve()
-        for path in sorted(artifact_dir.rglob("*")):
-            if path.is_symlink() or not path.is_file():
+        for path in cls._iter_regular_files(artifact_dir):
+            relative_path = path.relative_to(artifact_dir)
+            if ".." in relative_path.parts:
                 continue
-            resolved = path.resolve()
-            if root not in resolved.parents:
-                continue
-            relative = path.relative_to(artifact_dir).as_posix()
+            relative = relative_path.as_posix()
             media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             artifacts.append(
                 SandboxArtifact(

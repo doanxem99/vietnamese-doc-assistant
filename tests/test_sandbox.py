@@ -61,12 +61,13 @@ def test_build_command_enforces_isolation_and_resource_limits(sandbox_env: Sandb
     assert "--rm" in command
     assert command[command.index("--network") + 1] == "none"
     assert "--read-only" in command
-    assert command[command.index("--user") + 1] == "10001:10001"
+    assert command[command.index("--user") + 1] == f"10001:{os.getgid()}"
     assert command[command.index("--cap-drop") + 1] == "ALL"
     assert command[command.index("--security-opt") + 1] == "no-new-privileges"
     assert command[command.index("--pids-limit") + 1] == "128"
     assert command[command.index("--cpus") + 1] == "1.0"
     assert command[command.index("--memory") + 1] == "512m"
+    assert command[command.index("--memory-swap") + 1] == "512m"
     assert any("target=/data,readonly" in part for part in command)
     assert any("target=/output" in part and "readonly" not in part for part in command)
     assert command[-3:] == [SANDBOX_IMAGE, "python", "-"]
@@ -155,6 +156,22 @@ def test_run_python_timeout_kills_and_removes_container(sandbox_env: SandboxEnv)
 
     assert result.timed_out is True
     assert result.exit_code != 0
+    assert _sandbox_containers() == []
+
+
+def test_run_python_enforces_memory_limit(sandbox_env: SandboxEnv) -> None:
+    code = """
+try:
+    data = bytearray(700 * 1024 * 1024)
+    print("ALLOCATED", len(data))
+except MemoryError:
+    print("MEMORY_ERROR")
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert "ALLOCATED" not in result.stdout
+    assert result.exit_code != 0 or "MEMORY_ERROR" in result.stdout
     assert _sandbox_containers() == []
 
 
