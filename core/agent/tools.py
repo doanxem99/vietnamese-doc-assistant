@@ -194,7 +194,18 @@ class WorkspaceToolkit:
                 code = arguments.get("code")
                 if not isinstance(code, str) or not code.strip():
                     raise ValueError("code must be a non-empty string")
-                result = self._sandbox_runner.run_python(self._workspace_id, code)
+                rows = self._conn.execute(
+                    "SELECT original_name, storage_path FROM files "
+                    "WHERE workspace_id = %s AND status = 'ready' "
+                    "ORDER BY created_at, id",
+                    (self._workspace_id,),
+                ).fetchall()
+                data_files = {str(row["original_name"]): str(row["storage_path"]) for row in rows}
+                result = self._sandbox_runner.run_python(
+                    self._workspace_id,
+                    code,
+                    data_files=data_files,
+                )
                 return ToolOutput(
                     content=json.dumps(result.model_dump(mode="json"), ensure_ascii=False),
                     data=result,

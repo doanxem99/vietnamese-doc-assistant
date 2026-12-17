@@ -60,7 +60,14 @@ class FakeSandboxRunner:
         self.run_id = uuid4()
         self.calls: list[tuple[UUID, str]] = []
 
-    def run_python(self, workspace_id: UUID, code: str) -> RunPythonResult:
+    def run_python(
+        self,
+        workspace_id: UUID,
+        code: str,
+        *,
+        data_files: dict[str, str] | None = None,
+    ) -> RunPythonResult:
+        del data_files
         self.calls.append((workspace_id, code))
         return RunPythonResult(
             run_id=self.run_id,
