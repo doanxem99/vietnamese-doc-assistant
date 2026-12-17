@@ -38,18 +38,19 @@ Plan path: `PROJECT_BRIEF.md` and GitHub issue #12.
 
 ## Tasks
 
-1. [ ] Write failing tests for grading, metric aggregation, 3-run stability, report rendering, and fake smoke runner.
-2. [ ] Implement metrics, runner, fake provider, and CLI until tests pass.
-3. [ ] Add CI smoke step and run real phase 1 evaluation on the held-back split.
-4. [ ] Record actual numbers and known limitations in `docs/results.md`.
+1. [x] Write failing tests for grading, metric aggregation, 3-run stability, report rendering, and fake smoke runner.
+2. [x] Implement metrics, runner, fake provider, and CLI until tests pass.
+3. [x] Add CI smoke step and run real phase 1 evaluation on the held-back split.
+4. [x] Record actual numbers and known limitations in `docs/results.md`.
 5. [ ] Run full verification, review, and record results.
 
-## Verification
+## Verification results
 
-- `.venv/bin/python -m pytest -q` passes with Docker, PostgreSQL/pgvector, and Redis.
+- `.venv/bin/python -m pytest -q`: 112 passed, 1 skipped (live LLM opt-in).
 - `.venv/bin/python -m ruff check .`, `ruff format --check .`, and `mypy apps core evals tests` pass.
-- Fake smoke evaluation runs 10 questions with no API key and produces a report.
-- Real phase 1 test-split numbers in `docs/results.md` come from an actual run with date and commit.
+- Fake smoke evaluation runs 10 questions with no API key and writes a report.
+- Real phase 1 run on the held-back 15-question split, 3 runs each: accuracy 48.9%, citation correctness 42.9%, refusal accuracy 100.0%, stability 40.0%, 42,446.9 tokens/question, median latency 34.15s. Targets missed for accuracy, citation correctness, stability, and latency; actual numbers and causes are recorded in `docs/results.md`.
+- Sandbox fixes found during evaluation: original filenames are mounted at `/data`; `openpyxl` is installed in the sandbox image.
 
 ## Accepted risks and shortcuts
 
