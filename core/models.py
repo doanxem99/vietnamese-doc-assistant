@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,5 +39,6 @@ class FileRecord(BaseModel):
     storage_path: str = Field(exclude=True)
     status: FileStatus
     error_message: str | None = None
+    profile: dict[str, Any] | None = Field(default=None, exclude=True)
     created_at: datetime
     updated_at: datetime
