@@ -1,0 +1,37 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+
+# Runtime data and artifacts
+data/
+uploads/
+artifacts/
+*.sqlite3
+*.db
+
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
