@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+from pydantic import BaseModel, ConfigDict, Field
+
+from core.agent.prompts import SYSTEM_PROMPT, verifier_retry_message
+from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
+from core.agent.verifier import REFUSAL_ANSWER, VerifierResult, verify_answer
+from core.llm import ChatMessage, LLMClient
+from core.repository import append_agent_trace, create_run_log, finish_run_log
+from core.retrieval.hybrid import RetrievedChunk
+from core.sandbox.runner import RunPythonResult
+
+MAX_TOOL_CALLS = 12
+MAX_SECONDS = 120.0
+MAX_RUN_PYTHON_RETRIES = 3
+LIMIT_ANSWER = (
+    "Đã đạt giới hạn xử lý. Những thông tin đã kiểm chứng là chưa đủ; "
+    "phần còn thiếu chưa được xác minh."
+)
+
+
+class AgentStep(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    step_index: int
+    tool_name: str
+    arguments: dict[str, Any]
+    result: str
+    is_error: bool = False
+
+
+class AgentRunResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    run_id: UUID
+    answer: str
+    citations: list[UUID] = Field(default_factory=list)
+    artifacts: list[UUID] = Field(default_factory=list)
+    verifier_passed: bool
+    verifier_errors: list[str] = Field(default_factory=list)
+    limit_reached: bool = False
+    refusal: bool = False
+    steps: list[AgentStep] = Field(default_factory=list)
+    total_tokens: int = 0
+    cost_usd: float | None = None
+    total_seconds: float = 0.0
+    model_calls: int = 0
+
+
+def _parse_uuid_list(value: Any, label: str) -> tuple[list[UUID], list[str]]:
+    if value is None:
+        return [], []
+    if not isinstance(value, list):
+        return [], [f"{label} phải là một danh sách."]
+    ids: list[UUID] = []
+    errors: list[str] = []
+    for item in value:
+        if isinstance(item, UUID):
+            ids.append(item)
+        elif isinstance(item, str):
+            try:
+                ids.append(UUID(item))
+            except ValueError:
+                errors.append(f"{label} không hợp lệ: {item}")
+        else:
+            errors.append(f"{label} không hợp lệ: {item!r}")
+    return ids, errors
+
+
+class Agent:
+    def __init__(
+        self,
+        *,
+        llm: LLMClient,
+        toolkit: AgentToolkit,
+        conn: psycopg.Connection[Any],
+        workspace_id: UUID,
+        conversation_id: UUID | None = None,
+        max_tool_calls: int = MAX_TOOL_CALLS,
+        max_seconds: float = MAX_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._llm = llm
+        self._toolkit = toolkit
+        self._conn = conn
+        self._workspace_id = workspace_id
+        self._conversation_id = conversation_id
+        self._max_tool_calls = max_tool_calls
+        self._max_seconds = max_seconds
+        self._clock = clock
+
+    def run(self, question: str) -> AgentRunResult:
+        run_id = uuid4()
+        started_at = self._clock()
+        create_run_log(
+            self._conn,
+            run_id=run_id,
+            workspace_id=self._workspace_id,
+            question=question,
+            conversation_id=self._conversation_id,
+        )
+        self._conn.commit()
+
+        steps: list[AgentStep] = []
+        trace_index = 0
+        seen_chunks: dict[UUID, RetrievedChunk] = {}
+        run_python_outputs: list[str] = []
+        run_python_run_ids: list[UUID] = []
+        total_tokens = 0
+        total_cost = 0.0
+        cost_seen = False
+        model_calls = 0
+        tool_call_count = 0
+        verifier_attempts = 0
+        failed_python_streak = 0
+        messages: list[ChatMessage] = [
+            ChatMessage(role="system", content=SYSTEM_PROMPT),
+            ChatMessage(role="user", content=question),
+        ]
+
+        def trace(event_type: str, payload: dict[str, Any]) -> None:
+            nonlocal trace_index
+            append_agent_trace(
+                self._conn,
+                run_id=run_id,
+                workspace_id=self._workspace_id,
+                step_index=trace_index,
+                event_type=event_type,
+                payload=payload,
+            )
+            self._conn.commit()
+            trace_index += 1
+
+        def finish(
+            answer: str,
+            citations: list[UUID],
+            artifacts: list[UUID],
+            verifier: VerifierResult,
+            *,
+            limit_reached: bool = False,
+        ) -> AgentRunResult:
+            elapsed = round(self._clock() - started_at, 3)
+            verifier_payload = {
+                "passed": verifier.passed,
+                "errors": verifier.errors,
+                "limit_reached": limit_reached,
+            }
+            trace(
+                "verifier",
+                {
+                    "attempt": verifier_attempts,
+                    "passed": verifier.passed,
+                    "errors": verifier.errors,
+                    "limit_reached": limit_reached,
+                },
+            )
+            finish_run_log(
+                self._conn,
+                run_id=run_id,
+                workspace_id=self._workspace_id,
+                final_answer=answer,
+                verifier_result=verifier_payload,
+                total_tokens=total_tokens,
+                cost_usd=total_cost if cost_seen else None,
+                total_seconds=elapsed,
+            )
+            self._conn.commit()
+            return AgentRunResult(
+                run_id=run_id,
+                answer=answer,
+                citations=citations,
+                artifacts=artifacts,
+                verifier_passed=verifier.passed,
+                verifier_errors=verifier.errors,
+                limit_reached=limit_reached,
+                refusal=answer.strip() == REFUSAL_ANSWER,
+                steps=steps,
+                total_tokens=total_tokens,
+                cost_usd=total_cost if cost_seen else None,
+                total_seconds=elapsed,
+                model_calls=model_calls,
+            )
+
+        def limit_result(reason: str) -> AgentRunResult:
+            return finish(
+                LIMIT_ANSWER,
+                [],
+                [],
+                VerifierResult(passed=False, errors=[reason]),
+                limit_reached=True,
+            )
+
+        while True:
+            if self._clock() - started_at >= self._max_seconds:
+                return limit_result("Đã đạt giới hạn thời gian xử lý.")
+            if tool_call_count >= self._max_tool_calls:
+                return limit_result("Đã đạt giới hạn số lần gọi công cụ.")
+
+            response = self._llm.chat(messages, tools=TOOL_DEFINITIONS, temperature=0.0)
+            model_calls += 1
+            usage = response.usage
+            total_tokens += usage.total_tokens
+            if usage.cost_usd is not None:
+                total_cost += usage.cost_usd
+                cost_seen = True
+            trace(
+                "llm_call",
+                {
+                    "model": response.model,
+                    "finish_reason": response.finish_reason,
+                    "usage": usage.model_dump(mode="json"),
+                    "tool_calls": [call.model_dump(mode="json") for call in response.tool_calls],
+                    "content": response.content[:500],
+                },
+            )
+            messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=response.content,
+                    tool_calls=response.tool_calls,
+                )
+            )
+
+            if not response.tool_calls:
+                answer_text = response.content.strip()
+                verifier_attempts += 1
+                verifier = verify_answer(
+                    answer=answer_text,
+                    citations=[],
+                    artifacts=[],
+                    seen_chunks=seen_chunks,
+                    run_python_outputs=run_python_outputs,
+                    run_python_run_ids=run_python_run_ids,
+                )
+                step_result = json.dumps(
+                    {"passed": verifier.passed, "errors": verifier.errors},
+                    ensure_ascii=False,
+                )
+                steps.append(
+                    AgentStep(
+                        step_index=len(steps),
+                        tool_name="final_answer",
+                        arguments={"answer": answer_text, "citations": [], "artifacts": []},
+                        result=step_result,
+                        is_error=not verifier.passed,
+                    )
+                )
+                trace(
+                    "tool_call",
+                    {
+                        "tool_name": "final_answer",
+                        "arguments": {"answer": answer_text, "citations": [], "artifacts": []},
+                        "result": step_result,
+                        "is_error": not verifier.passed,
+                    },
+                )
+                if verifier.passed or verifier_attempts > 1:
+                    return finish(answer_text, [], [], verifier)
+                messages.append(
+                    ChatMessage(role="user", content=verifier_retry_message(verifier.errors))
+                )
+                continue
+
+            for tool_call in response.tool_calls:
+                if tool_call_count >= self._max_tool_calls:
+                    return limit_result("Đã đạt giới hạn số lần gọi công cụ.")
+                tool_call_count += 1
+
+                if tool_call.name == "final_answer":
+                    arguments = tool_call.arguments
+                    raw_answer = arguments.get("answer")
+                    answer_text = raw_answer.strip() if isinstance(raw_answer, str) else ""
+                    citations, citation_errors = _parse_uuid_list(
+                        arguments.get("citations", []),
+                        "Trích dẫn",
+                    )
+                    artifacts, artifact_errors = _parse_uuid_list(
+                        arguments.get("artifacts", []),
+                        "Artifact",
+                    )
+                    verifier_attempts += 1
+                    verifier = verify_answer(
+                        answer=answer_text,
+                        citations=citations,
+                        artifacts=artifacts,
+                        seen_chunks=seen_chunks,
+                        run_python_outputs=run_python_outputs,
+                        run_python_run_ids=run_python_run_ids,
+                        extra_errors=[*citation_errors, *artifact_errors],
+                    )
+                    step_result = json.dumps(
+                        {"passed": verifier.passed, "errors": verifier.errors},
+                        ensure_ascii=False,
+                    )
+                    steps.append(
+                        AgentStep(
+                            step_index=len(steps),
+                            tool_name="final_answer",
+                            arguments=arguments,
+                            result=step_result,
+                            is_error=not verifier.passed,
+                        )
+                    )
+                    trace(
+                        "tool_call",
+                        {
+                            "tool_name": "final_answer",
+                            "arguments": arguments,
+                            "result": step_result,
+                            "is_error": not verifier.passed,
+                        },
+                    )
+                    if verifier.passed or verifier_attempts > 1:
+                        return finish(answer_text, citations, artifacts, verifier)
+                    messages.append(
+                        ChatMessage(
+                            role="tool",
+                            tool_call_id=tool_call.id,
+                            content=verifier_retry_message(verifier.errors),
+                        )
+                    )
+                    break
+
+                if tool_call.name == "run_python" and failed_python_streak > MAX_RUN_PYTHON_RETRIES:
+                    output = ToolOutput(
+                        content=(
+                            "run_python đã thất bại quá số lần thử lại cho phép (3 lần). "
+                            "Hãy trả lời bằng những gì đã kiểm chứng."
+                        ),
+                        is_error=True,
+                    )
+                else:
+                    output = self._toolkit.execute(tool_call.name, tool_call.arguments)
+
+                if tool_call.name == "search_documents" and is_search_result_list(output.data):
+                    for chunk in output.data:
+                        seen_chunks[chunk.chunk_id] = chunk
+
+                if tool_call.name == "run_python":
+                    if isinstance(output.data, RunPythonResult):
+                        run_python_run_ids.append(output.data.run_id)
+                        run_python_outputs.append(f"{output.data.stdout}\n{output.data.stderr}")
+                        if output.data.exit_code == 0 and not output.data.timed_out:
+                            failed_python_streak = 0
+                        else:
+                            failed_python_streak += 1
+                    else:
+                        failed_python_streak += 1
+
+                steps.append(
+                    AgentStep(
+                        step_index=len(steps),
+                        tool_name=tool_call.name,
+                        arguments=tool_call.arguments,
+                        result=output.content,
+                        is_error=output.is_error,
+                    )
+                )
+                trace(
+                    "tool_call",
+                    {
+                        "tool_name": tool_call.name,
+                        "arguments": tool_call.arguments,
+                        "result": output.content,
+                        "is_error": output.is_error,
+                    },
+                )
+                messages.append(
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id=tool_call.id,
+                        content=output.content,
+                    )
+                )

@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from uuid import uuid4
+
+from core.agent.verifier import REFUSAL_ANSWER, verify_answer
+from core.retrieval.hybrid import RetrievedChunk
+
+
+def make_chunk(text: str) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=uuid4(),
+        file_id=uuid4(),
+        file_name="contract.pdf",
+        page_number=3,
+        section="Điều 3",
+        text=text,
+        score=1.0,
+    )
+
+
+def test_verifier_accepts_cited_document_answer() -> None:
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+
+    result = verify_answer(
+        answer="Thời hạn thanh toán là 30 ngày [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+
+    assert result.passed is True
+    assert result.errors == []
+
+
+def test_verifier_rejects_unknown_citation_and_missing_evidence() -> None:
+    unknown = verify_answer(
+        answer="Thời hạn là 30 ngày.",
+        citations=[uuid4()],
+        artifacts=[],
+        seen_chunks={},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert unknown.passed is False
+    assert any("Trích dẫn" in error for error in unknown.errors)
+
+    missing = verify_answer(
+        answer="Thời hạn là 30 ngày.",
+        citations=[],
+        artifacts=[],
+        seen_chunks={},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert missing.passed is False
+    assert any(
+        "trích dẫn" in error.lower() or "tính toán" in error.lower() for error in missing.errors
+    )
+
+
+def test_verifier_accepts_numbers_from_run_python_and_rejects_unknown_numbers() -> None:
+    run_id = uuid4()
+    passed = verify_answer(
+        answer="Doanh thu là 3.136.217.000 đồng.",
+        citations=[],
+        artifacts=[run_id],
+        seen_chunks={},
+        run_python_outputs=["3136217000\n"],
+        run_python_run_ids=[run_id],
+    )
+    assert passed.passed is True
+
+    failed = verify_answer(
+        answer="Doanh thu là 9.999.999.999 đồng.",
+        citations=[],
+        artifacts=[run_id],
+        seen_chunks={},
+        run_python_outputs=["3136217000\n"],
+        run_python_run_ids=[run_id],
+    )
+    assert failed.passed is False
+    assert any("999" in error or "Số" in error for error in failed.errors)
+
+
+def test_verifier_rejects_unknown_artifact() -> None:
+    result = verify_answer(
+        answer="Doanh thu là 100 đồng.",
+        citations=[],
+        artifacts=[uuid4()],
+        seen_chunks={},
+        run_python_outputs=["100\n"],
+        run_python_run_ids=[uuid4()],
+    )
+
+    assert result.passed is False
+    assert any("artifact" in error.lower() or "mã" in error.lower() for error in result.errors)
+
+
+def test_verifier_accepts_exact_refusal_without_evidence() -> None:
+    passed = verify_answer(
+        answer=REFUSAL_ANSWER,
+        citations=[],
+        artifacts=[],
+        seen_chunks={},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert passed.passed is True
+
+    failed = verify_answer(
+        answer=REFUSAL_ANSWER,
+        citations=[uuid4()],
+        artifacts=[],
+        seen_chunks={},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert failed.passed is False
+
+
+def test_verifier_accepts_vietnamese_formatted_number_from_cited_chunk() -> None:
+    chunk = make_chunk("Giá sản phẩm là 1.200.000 đồng.")
+
+    result = verify_answer(
+        answer="Giá sản phẩm là 1.200.000 đồng [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+
+    assert result.passed is True
