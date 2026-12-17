@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from core.agent.self_check import self_check_answer
 from core.agent.verifier import REFUSAL_ANSWER, verify_answer
 from core.retrieval.hybrid import RetrievedChunk
 
@@ -125,6 +126,37 @@ def test_verifier_accepts_vietnamese_formatted_number_from_cited_chunk() -> None
 
     result = verify_answer(
         answer="Giá sản phẩm là 1.200.000 đồng [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+
+    assert result.passed is True
+
+
+def test_self_check_rejects_citation_marker_without_matching_citation() -> None:
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+
+    result = self_check_answer(
+        answer="Thời hạn thanh toán là 30 ngày [2].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+
+    assert result.passed is False
+    assert any("[2]" in error for error in result.errors)
+
+
+def test_self_check_accepts_answer_within_citation_count() -> None:
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+
+    result = self_check_answer(
+        answer="Thời hạn thanh toán là 30 ngày [1].",
         citations=[chunk.chunk_id],
         artifacts=[],
         seen_chunks={chunk.chunk_id: chunk},
