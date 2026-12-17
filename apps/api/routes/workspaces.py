@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any
+from uuid import UUID, uuid4
+
+import psycopg
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field, field_validator
+
+from apps.api.config import Settings
+from apps.api.dependencies import get_db, get_queue, get_settings, get_storage
+from core.models import FileRecord, Workspace
+from core.queue import JobQueue
+from core.repository import (
+    create_file,
+    get_file,
+    get_workspace,
+    list_files,
+    reset_failed_file_for_retry,
+    set_file_status,
+)
+from core.repository import create_workspace as insert_workspace
+from core.storage import ALLOWED_EXTENSIONS, FileStorage
+
+router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+
+MAX_UPLOAD_ERROR = "Tệp vượt quá giới hạn 20 MB"
+INVALID_TYPE_ERROR = "Định dạng tệp không được hỗ trợ"
+INVALID_CONTENT_ERROR = "Nội dung tệp không hợp lệ hoặc không khớp định dạng"
+EMPTY_FILE_ERROR = "Tệp rỗng"
+WORKSPACE_NOT_FOUND = "Không tìm thấy không gian làm việc"
+FILE_NOT_FOUND = "Không tìm thấy tệp"
+QUEUE_ERROR = "Không thể xếp hàng xử lý tệp"
+
+
+class WorkspaceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Tên không gian làm việc không được để trống")
+        return stripped
+
+
+def _validate_signature(extension: str, content: bytes) -> None:
+    if extension == ".pdf" and not content.startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail=INVALID_CONTENT_ERROR)
+    if extension in {".docx", ".xlsx"} and not content.startswith(b"PK\x03\x04"):
+        raise HTTPException(status_code=400, detail=INVALID_CONTENT_ERROR)
+    if extension == ".csv" and b"\x00" in content:
+        raise HTTPException(status_code=400, detail=INVALID_CONTENT_ERROR)
+
+
+def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
+    chunks = bytearray()
+    while True:
+        chunk = file.file.read(1024 * 1024)
+        if not chunk:
+            break
+        chunks.extend(chunk)
+        if len(chunks) > max_bytes:
+            raise HTTPException(status_code=413, detail=MAX_UPLOAD_ERROR)
+    if not chunks:
+        raise HTTPException(status_code=400, detail=EMPTY_FILE_ERROR)
+    return bytes(chunks)
+
+
+@router.post("", response_model=Workspace, status_code=status.HTTP_201_CREATED)
+def create_workspace_endpoint(
+    payload: WorkspaceCreate,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> Workspace:
+    workspace = insert_workspace(db, payload.name)
+    db.commit()
+    return workspace
+
+
+@router.post(
+    "/{workspace_id}/files",
+    response_model=FileRecord,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_file_endpoint(
+    workspace_id: UUID,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    storage: Annotated[FileStorage, Depends(get_storage)],
+    queue: Annotated[JobQueue, Depends(get_queue)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    file: Annotated[UploadFile, File(...)],
+) -> FileRecord:
+    if get_workspace(db, workspace_id) is None:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+
+    original_name = Path(file.filename or "").name
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=INVALID_TYPE_ERROR)
+
+    content = _read_upload(file, settings.max_upload_bytes)
+    _validate_signature(extension, content)
+
+    file_id = uuid4()
+    storage_path = storage.save(
+        workspace_id=workspace_id,
+        file_id=file_id,
+        extension=extension,
+        content=content,
+    )
+    record = create_file(
+        db,
+        file_id=file_id,
+        workspace_id=workspace_id,
+        original_name=original_name,
+        file_type=ALLOWED_EXTENSIONS[extension],
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db.commit()
+
+    try:
+        queue.enqueue(file_id=record.id, workspace_id=workspace_id)
+    except Exception as exc:
+        set_file_status(
+            db,
+            workspace_id=workspace_id,
+            file_id=record.id,
+            status="failed",
+            error_message=QUEUE_ERROR,
+        )
+        db.commit()
+        raise HTTPException(status_code=503, detail=QUEUE_ERROR) from exc
+
+    return record
+
+
+@router.get("/{workspace_id}/files", response_model=list[FileRecord])
+def list_files_endpoint(
+    workspace_id: UUID,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> list[FileRecord]:
+    if get_workspace(db, workspace_id) is None:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    return list_files(db, workspace_id)
+
+
+@router.get("/{workspace_id}/files/{file_id}", response_model=FileRecord)
+def get_file_endpoint(
+    workspace_id: UUID,
+    file_id: UUID,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> FileRecord:
+    record = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    return record
+
+
+@router.post("/{workspace_id}/files/{file_id}/retry", response_model=FileRecord)
+def retry_file_endpoint(
+    workspace_id: UUID,
+    file_id: UUID,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    queue: Annotated[JobQueue, Depends(get_queue)],
+) -> FileRecord:
+    record = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    if record.status != "failed":
+        raise HTTPException(status_code=409, detail="Chỉ có thể thử lại tệp bị lỗi")
+
+    updated = reset_failed_file_for_retry(
+        db,
+        workspace_id=workspace_id,
+        file_id=file_id,
+    )
+    if updated is None:
+        raise HTTPException(status_code=409, detail="Chỉ có thể thử lại tệp bị lỗi")
+    db.commit()
+
+    try:
+        queue.enqueue(file_id=updated.id, workspace_id=workspace_id)
+    except Exception as exc:
+        set_file_status(
+            db,
+            workspace_id=workspace_id,
+            file_id=updated.id,
+            status="failed",
+            error_message=QUEUE_ERROR,
+        )
+        db.commit()
+        raise HTTPException(status_code=503, detail=QUEUE_ERROR) from exc
+
+    return updated
