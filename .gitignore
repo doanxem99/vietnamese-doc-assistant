@@ -24,9 +24,9 @@ out/
 npm-debug.log*
 
 # Runtime data and artifacts
-data/
-uploads/
-artifacts/
+/data/
+/uploads/
+/artifacts/
 *.sqlite3
 *.db
 
