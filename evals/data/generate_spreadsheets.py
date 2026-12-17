@@ -36,7 +36,7 @@ def _configure_workbook(workbook: Workbook, title: str) -> None:
     workbook.properties.modified = FIXED_TIMESTAMP
 
 
-def _generate_sales_rows() -> list[tuple[date, str, str, int, int]]:
+def generate_sales_rows() -> list[tuple[date, str, str, int, int]]:
     rng = Random(20261218)
     start_date = date(2026, 1, 1)
     rows: list[tuple[date, str, str, int, int]] = []
@@ -56,7 +56,7 @@ def _generate_sales_workbook(output_dir: Path) -> Path:
     assert orders_sheet is not None
     orders_sheet.title = "Đơn hàng"
     orders_sheet.append(["Ngày đặt", "Khách hàng", "Mã hàng", "Số lượng", "Đơn giá"])
-    for row in _generate_sales_rows():
+    for row in generate_sales_rows():
         orders_sheet.append(list(row))
     for cell in orders_sheet["A"][1:]:
         cell.number_format = "dd/mm/yyyy"
@@ -111,29 +111,37 @@ def _format_expense_amount(amount: int, rng: Random) -> str:
     return str(amount)
 
 
-def _generate_expenses_csv(output_dir: Path) -> Path:
+def generate_expense_rows() -> list[tuple[date, str, str, int, str]]:
     rng = Random(20261219)
     start_date = date(2026, 1, 1)
+    rows: list[tuple[date, str, str, int, str]] = []
+    for index in range(1, 601):
+        expense_date = start_date + timedelta(days=rng.randrange(365))
+        category = EXPENSE_CATEGORIES[rng.randrange(len(EXPENSE_CATEGORIES))]
+        amount = rng.randrange(50_000, 15_000_001, 1000)
+        approver = APPROVERS[rng.randrange(len(APPROVERS))]
+        description = (
+            f"Chi phí {category.lower()} tháng {expense_date.month:02d} - CP-2026-{index:04d}"
+        )
+        rows.append((expense_date, category, description, amount, approver))
+    return rows
+
+
+def _generate_expenses_csv(output_dir: Path) -> Path:
+    format_rng = Random(20261221)
     path = output_dir / "expenses_2026.csv"
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
             ["Ngày", "Loại chi phí", "Mô tả", "Số tiền", "Người duyệt", "Nguồn dữ liệu"]
         )
-        for index in range(1, 601):
-            expense_date = start_date + timedelta(days=rng.randrange(365))
-            category = EXPENSE_CATEGORIES[rng.randrange(len(EXPENSE_CATEGORIES))]
-            amount = rng.randrange(50_000, 15_000_001, 1000)
-            approver = APPROVERS[rng.randrange(len(APPROVERS))]
-            description = (
-                f"Chi phí {category.lower()} tháng {expense_date.month:02d} - CP-2026-{index:04d}"
-            )
+        for expense_date, category, description, amount, approver in generate_expense_rows():
             writer.writerow(
                 [
-                    _format_expense_date(expense_date, rng),
+                    _format_expense_date(expense_date, format_rng),
                     category,
                     description,
-                    _format_expense_amount(amount, rng),
+                    _format_expense_amount(amount, format_rng),
                     approver,
                     SYNTHETIC_LABEL,
                 ]
@@ -141,25 +149,32 @@ def _generate_expenses_csv(output_dir: Path) -> Path:
     return path
 
 
-def _generate_inventory_workbook(output_dir: Path) -> Path:
+def generate_inventory_rows() -> list[tuple[str, str, str, int, str]]:
     rng = Random(20261220)
+    rows: list[tuple[str, str, str, int, str]] = []
+    for product in PRODUCTS:
+        for warehouse in WAREHOUSES:
+            rows.append(
+                (
+                    product.code,
+                    product.name,
+                    warehouse,
+                    rng.randrange(0, 501),
+                    product.unit,
+                )
+            )
+    return rows
+
+
+def _generate_inventory_workbook(output_dir: Path) -> Path:
     workbook = Workbook()
     _configure_workbook(workbook, "Inventory - Synthetic data")
     stock_sheet = workbook.active
     assert stock_sheet is not None
     stock_sheet.title = "Tồn kho"
     stock_sheet.append(["Mã hàng", "Tên hàng", "Kho", "Số lượng tồn", "Đơn vị"])
-    for product in PRODUCTS:
-        for warehouse in WAREHOUSES:
-            stock_sheet.append(
-                [
-                    product.code,
-                    product.name,
-                    warehouse,
-                    rng.randrange(0, 501),
-                    product.unit,
-                ]
-            )
+    for row in generate_inventory_rows():
+        stock_sheet.append(list(row))
     stock_sheet.freeze_panes = "A2"
     for column, width in zip("ABCDE", (12, 34, 20, 16, 10), strict=True):
         stock_sheet.column_dimensions[column].width = width

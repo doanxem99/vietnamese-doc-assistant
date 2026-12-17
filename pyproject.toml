@@ -51,6 +51,7 @@ mypy_path = "."
 module = [
     "evals.data.generate_documents",
     "tests.*",
+    "test_eval_questions",
     "test_generate_documents",
 ]
 disallow_untyped_calls = false
