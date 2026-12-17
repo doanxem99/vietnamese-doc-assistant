@@ -44,6 +44,7 @@ jobs:
       - run: python -m ruff format --check .
       - run: python -m mypy apps core evals tests
       - run: python -m pytest
+      - run: python -m evals.run --provider fake --limit 10 --runs 1 --output-dir /tmp/eval-smoke
 
   web:
     runs-on: ubuntu-latest

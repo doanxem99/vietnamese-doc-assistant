@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -73,8 +75,14 @@ class SandboxRunner:
     def _artifact_dir(self, workspace_id: UUID, run_id: UUID) -> Path:
         return (self._artifact_root / str(workspace_id) / str(run_id)).resolve()
 
-    def build_command(self, workspace_id: UUID, run_id: UUID) -> list[str]:
-        data_dir = self._workspace_data_dir(workspace_id)
+    def build_command(
+        self,
+        workspace_id: UUID,
+        run_id: UUID,
+        *,
+        data_dir: Path | None = None,
+    ) -> list[str]:
+        source_dir = data_dir if data_dir is not None else self._workspace_data_dir(workspace_id)
         artifact_dir = self._artifact_dir(workspace_id, run_id)
         return [
             self._docker_binary,
@@ -103,7 +111,7 @@ class SandboxRunner:
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m",
             "--mount",
-            f"type=bind,source={data_dir},target=/data,readonly",
+            f"type=bind,source={source_dir},target=/data,readonly",
             "--mount",
             f"type=bind,source={artifact_dir},target=/output",
             "--workdir",
@@ -117,49 +125,88 @@ class SandboxRunner:
             "-",
         ]
 
-    def run_python(self, workspace_id: UUID, code: str) -> RunPythonResult:
+    def _prepare_named_data_dir(
+        self,
+        workspace_id: UUID,
+        run_id: UUID,
+        data_files: Mapping[str, str],
+    ) -> Path:
+        staging_dir = self._artifact_root / "_sandbox_data" / str(workspace_id) / str(run_id)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir.chmod(0o755)
+        upload_root = self._upload_dir.resolve()
+        used_names: set[str] = set()
+        for original_name, storage_path in data_files.items():
+            source = (upload_root / storage_path).resolve()
+            if upload_root not in source.parents or not source.is_file():
+                continue
+            safe_name = Path(original_name).name
+            if not safe_name or safe_name in used_names:
+                continue
+            used_names.add(safe_name)
+            target = staging_dir / safe_name
+            shutil.copyfile(source, target)
+            target.chmod(0o644)
+        return staging_dir
+
+    def run_python(
+        self,
+        workspace_id: UUID,
+        code: str,
+        *,
+        data_files: Mapping[str, str] | None = None,
+    ) -> RunPythonResult:
         run_id = uuid4()
-        data_dir = self._workspace_data_dir(workspace_id)
-        data_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir: Path | None = None
+        if data_files is not None:
+            staging_dir = self._prepare_named_data_dir(workspace_id, run_id, data_files)
+            data_dir = staging_dir
+        else:
+            data_dir = self._workspace_data_dir(workspace_id)
+            data_dir.mkdir(parents=True, exist_ok=True)
         artifact_dir = self._artifact_dir(workspace_id, run_id)
         artifact_dir.mkdir(parents=True, exist_ok=True)
         if artifact_dir.is_symlink():
             raise RuntimeError("Artifact directory must not be a symlink")
         artifact_dir.chmod(ARTIFACT_DIR_MODE)
 
-        command = self.build_command(workspace_id, run_id)
+        command = self.build_command(workspace_id, run_id, data_dir=data_dir)
         container_name = self._container_name(run_id)
         timed_out = False
         try:
-            completed = subprocess.run(
-                command,
-                input=code.encode("utf-8"),
-                capture_output=True,
-                timeout=self._timeout_seconds,
-                check=False,
-            )
-            stdout = _decode(completed.stdout)
-            stderr = _decode(completed.stderr)
-            exit_code = completed.returncode
-        except subprocess.TimeoutExpired as exc:
-            self._remove_container(container_name)
-            timed_out = True
-            stdout = _decode(exc.stdout)
-            timeout_message = "Thời gian thực thi vượt quá giới hạn."
-            raw_stderr = _decode(exc.stderr)
-            max_prefix = max(0, MAX_STDOUT_CHARS - len(timeout_message) - 1)
-            stderr = f"{raw_stderr[:max_prefix]}\n{timeout_message}".strip()
-            exit_code = -1
+            try:
+                completed = subprocess.run(
+                    command,
+                    input=code.encode("utf-8"),
+                    capture_output=True,
+                    timeout=self._timeout_seconds,
+                    check=False,
+                )
+                stdout = _decode(completed.stdout)
+                stderr = _decode(completed.stderr)
+                exit_code = completed.returncode
+            except subprocess.TimeoutExpired as exc:
+                self._remove_container(container_name)
+                timed_out = True
+                stdout = _decode(exc.stdout)
+                timeout_message = "Thời gian thực thi vượt quá giới hạn."
+                raw_stderr = _decode(exc.stderr)
+                max_prefix = max(0, MAX_STDOUT_CHARS - len(timeout_message) - 1)
+                stderr = f"{raw_stderr[:max_prefix]}\n{timeout_message}".strip()
+                exit_code = -1
 
-        artifacts = self._collect_artifacts(workspace_id, run_id, artifact_dir)
-        return RunPythonResult(
-            run_id=run_id,
-            stdout=stdout[:MAX_STDOUT_CHARS],
-            stderr=stderr[:MAX_STDOUT_CHARS],
-            exit_code=exit_code,
-            timed_out=timed_out,
-            artifacts=artifacts,
-        )
+            artifacts = self._collect_artifacts(workspace_id, run_id, artifact_dir)
+            return RunPythonResult(
+                run_id=run_id,
+                stdout=stdout[:MAX_STDOUT_CHARS],
+                stderr=stderr[:MAX_STDOUT_CHARS],
+                exit_code=exit_code,
+                timed_out=timed_out,
+                artifacts=artifacts,
+            )
+        finally:
+            if staging_dir is not None:
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
     def _remove_container(self, container_name: str) -> None:
         subprocess.run(

@@ -28,6 +28,8 @@ npm-debug.log*
 /uploads/
 /artifacts/
 /evals/data/generated/
+/evals/data/runtime/
+/evals/reports/
 *.sqlite3
 *.db
 

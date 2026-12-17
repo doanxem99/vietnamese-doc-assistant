@@ -104,6 +104,45 @@ except OSError:
     assert "NETWORK_OK" not in result.stdout
 
 
+def test_run_python_mounts_named_workspace_files(sandbox_env: SandboxEnv) -> None:
+    source = sandbox_env.upload_dir / str(sandbox_env.workspace_id) / "abc123.xlsx"
+    source.write_text("named data", encoding="utf-8")
+    source.chmod(0o644)
+
+    result = sandbox_env.runner.run_python(
+        sandbox_env.workspace_id,
+        'print(open("/data/sales_2026.xlsx", encoding="utf-8").read())',
+        data_files={"sales_2026.xlsx": f"{sandbox_env.workspace_id}/abc123.xlsx"},
+    )
+
+    assert result.exit_code == 0
+    assert "named data" in result.stdout
+    staging = sandbox_env.artifact_root / "_sandbox_data" / str(sandbox_env.workspace_id)
+    assert not any(staging.rglob("*")) if staging.exists() else True
+
+
+def test_run_python_can_read_xlsx_with_pandas(sandbox_env: SandboxEnv) -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["Ngày đặt", "Đơn giá"])
+    sheet.append(["2026-01-01", 1000])
+    source = sandbox_env.upload_dir / str(sandbox_env.workspace_id) / "abc123.xlsx"
+    workbook.save(str(source))
+    source.chmod(0o644)
+
+    result = sandbox_env.runner.run_python(
+        sandbox_env.workspace_id,
+        "import pandas as pd\ndf = pd.read_excel('/data/sales_2026.xlsx')\nprint(len(df))",
+        data_files={"sales_2026.xlsx": f"{sandbox_env.workspace_id}/abc123.xlsx"},
+    )
+
+    assert result.exit_code == 0
+    assert "1" in result.stdout
+
+
 def test_run_python_returns_structured_error_on_exception(sandbox_env: SandboxEnv) -> None:
     code = 'print("before")\nraise ValueError("boom")\n'
 
