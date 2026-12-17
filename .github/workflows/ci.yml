@@ -15,7 +15,7 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
-      - run: python -m mypy apps core tests
+      - run: python -m mypy apps core evals tests
       - run: python -m pytest
 
   web:
