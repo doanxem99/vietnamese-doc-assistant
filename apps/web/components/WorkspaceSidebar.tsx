@@ -1,0 +1,236 @@
+"use client";
+
+import { useRef, useState } from "react";
+
+import type { FileRecord, Workspace } from "@/lib/api";
+
+type Props = {
+  workspaces: Workspace[];
+  workspacesLoading: boolean;
+  selectedWorkspaceId: string | null;
+  onSelectWorkspace: (id: string) => void;
+  onCreateWorkspace: (name: string) => Promise<void>;
+  files: FileRecord[];
+  filesLoading: boolean;
+  uploadBusy: boolean;
+  onUpload: (files: FileList) => Promise<void>;
+  onRetry: (fileId: string) => Promise<void>;
+  retryingId: string | null;
+  error: string | null;
+};
+
+const STATUS_LABEL: Record<FileRecord["status"], string> = {
+  queued: "Đang chờ",
+  processing: "Đang xử lý",
+  ready: "Sẵn sàng",
+  failed: "Lỗi",
+};
+
+const STATUS_CLASS: Record<FileRecord["status"], string> = {
+  queued: "bg-surface-muted text-muted",
+  processing: "bg-warn-bg text-warn-ink",
+  ready: "bg-accent-soft text-accent-strong",
+  failed: "bg-danger-bg text-danger-ink",
+};
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function WorkspaceSidebar({
+  workspaces,
+  workspacesLoading,
+  selectedWorkspaceId,
+  onSelectWorkspace,
+  onCreateWorkspace,
+  files,
+  filesLoading,
+  uploadBusy,
+  onUpload,
+  onRetry,
+  retryingId,
+  error,
+}: Props) {
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed || creating) {
+      return;
+    }
+    setCreating(true);
+    try {
+      await onCreateWorkspace(trimmed);
+      setName("");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <aside
+      aria-label="Không gian làm việc và tệp"
+      className="flex min-h-0 flex-col border-b border-line bg-surface lg:border-r lg:border-b-0"
+    >
+      <div className="border-b border-line p-3">
+        <h2 className="text-sm font-semibold text-ink">Không gian làm việc</h2>
+        {workspacesLoading ? (
+          <p className="mt-1 text-xs text-muted" role="status">
+            Đang tải không gian làm việc...
+          </p>
+        ) : workspaces.length > 0 ? (
+          <label className="mt-2 block text-xs font-medium text-muted">
+            Chọn không gian
+            <select
+              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+              value={selectedWorkspaceId ?? ""}
+              onChange={(event) => onSelectWorkspace(event.target.value)}
+            >
+              {workspaces.map((workspace) => (
+                <option key={workspace.id} value={workspace.id}>
+                  {workspace.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="mt-1 text-xs text-muted">
+            Chưa có không gian làm việc. Tạo một không gian để bắt đầu.
+          </p>
+        )}
+
+        <form className="mt-3" onSubmit={handleCreate}>
+          <label className="block text-xs font-medium text-muted">
+            Tạo không gian mới
+            <input
+              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Ví dụ: Cửa hàng Minh An"
+              maxLength={200}
+              disabled={creating}
+            />
+          </label>
+          <button
+            type="submit"
+            className="mt-2 min-h-11 w-full rounded-md bg-accent px-3 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={creating || !name.trim()}
+          >
+            {creating ? "Đang tạo..." : "Tạo không gian"}
+          </button>
+        </form>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-ink">Tài liệu</h2>
+          <span className="text-xs text-muted tabular-nums">
+            {files.length} tệp
+          </span>
+        </div>
+
+        <label className="mt-2 block text-xs font-medium text-muted">
+          Tải tệp lên (PDF, DOCX, XLSX, CSV; tối đa 20 MB)
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.docx,.xlsx,.csv"
+            className="sr-only"
+            disabled={!selectedWorkspaceId || uploadBusy}
+            onChange={(event) => {
+              const selected = event.target.files;
+              if (selected && selected.length > 0) {
+                void onUpload(selected);
+              }
+              event.target.value = "";
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-3 text-sm font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={!selectedWorkspaceId || uploadBusy}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          {uploadBusy ? "Đang tải tệp lên..." : "Chọn tệp để tải lên"}
+        </button>
+
+        {error ? (
+          <p
+            role="alert"
+            className="mt-2 rounded-md bg-danger-bg px-2 py-1.5 text-xs text-danger-ink"
+          >
+            {error}
+          </p>
+        ) : null}
+
+        <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+          {!selectedWorkspaceId ? (
+            <p className="text-xs text-muted">
+              Tạo không gian làm việc để tải tài liệu lên.
+            </p>
+          ) : filesLoading ? (
+            <p className="text-xs text-muted" role="status">
+              Đang tải danh sách tệp...
+            </p>
+          ) : files.length === 0 ? (
+            <p className="text-xs text-muted">
+              Chưa có tệp nào. Tải hợp đồng, bảng giá hoặc bảng tính lên để bắt
+              đầu.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {files.map((file) => (
+                <li key={file.id} className="py-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-ink">
+                        {file.original_name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted tabular-nums">
+                        {file.file_type.toUpperCase()} ·{" "}
+                        {formatSize(file.size_bytes)}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CLASS[file.status]}`}
+                    >
+                      {STATUS_LABEL[file.status]}
+                    </span>
+                  </div>
+                  {file.status === "failed" ? (
+                    <div className="mt-1.5">
+                      {file.error_message ? (
+                        <p className="text-[11px] text-danger-ink">
+                          {file.error_message}
+                        </p>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="mt-1 min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+                        disabled={retryingId === file.id}
+                        onClick={() => void onRetry(file.id)}
+                      >
+                        {retryingId === file.id ? "Đang thử lại..." : "Thử lại"}
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}
