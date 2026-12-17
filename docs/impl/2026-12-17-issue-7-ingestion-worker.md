@@ -43,7 +43,8 @@ Plan path: `PROJECT_BRIEF.md` and GitHub issue #7.
 
 ## Verification results
 
-- `.venv/bin/python -m pytest -q`: 68 passed, 1 skipped (live LLM opt-in) with PostgreSQL/pgvector and Redis.
+- `.venv/bin/python -m pytest -q`: 69 passed, 1 skipped (live LLM opt-in) with PostgreSQL/pgvector and Redis.
+- Fixed Redis blocking timeout race by disabling the client socket timeout for BLPOP; worker stays alive when the queue is empty.
 - `.venv/bin/python -m ruff check .`, `ruff format --check .`, and `mypy apps core evals tests` pass.
 - Tests cover Vietnamese number/date normalization, PDF/DOCX parsing, pdfplumber table extraction, page-aware chunking, OCR flags, spreadsheet profiling, Redis job consumption, embedding storage, spreadsheet profile persistence, failed-job rollback, and JSON logs with a shared run id.
 - Spreadsheet profiling detects a synthetic banner row and uses the next row as headers.
