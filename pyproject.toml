@@ -9,13 +9,13 @@ description = "Vietnamese document and spreadsheet assistant for small-business 
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "httpx2>=2.18",
     "pydantic>=2.8",
     "uvicorn[standard]>=0.30",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "httpx2>=2.18",
     "mypy>=1.11",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
