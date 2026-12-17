@@ -1,0 +1,3 @@
+ALTER TABLE files ADD COLUMN IF NOT EXISTS profile jsonb;
+
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS needs_ocr boolean NOT NULL DEFAULT false;

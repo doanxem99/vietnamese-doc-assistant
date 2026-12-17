@@ -4,7 +4,7 @@ from typing import Any
 
 import psycopg
 
-from core.db import run_migrations
+from core.db import MIGRATIONS_DIR, run_migrations
 
 EXPECTED_TABLES = {
     "users",
@@ -43,4 +43,4 @@ def test_migrations_are_idempotent(db_conn: psycopg.Connection[dict[str, Any]]) 
 
     row = db_conn.execute("SELECT count(*) AS count FROM schema_migrations").fetchone()
     assert row is not None
-    assert row["count"] == 1
+    assert row["count"] == len(list(MIGRATIONS_DIR.glob("*.sql")))

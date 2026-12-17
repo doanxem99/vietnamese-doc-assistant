@@ -19,10 +19,13 @@ class IngestionJob:
 class JobQueue(Protocol):
     def enqueue(self, file_id: UUID, workspace_id: UUID) -> None: ...
 
+    def dequeue(self, timeout: int = 5) -> IngestionJob | None: ...
+
 
 class RedisJobQueue:
     def __init__(self, url: str) -> None:
-        self._client = redis.Redis.from_url(url, decode_responses=True)
+        # Blocking BLPOP waits up to its timeout; the client default socket timeout races it.
+        self._client = redis.Redis.from_url(url, decode_responses=True, socket_timeout=None)
 
     def enqueue(self, file_id: UUID, workspace_id: UUID) -> None:
         payload = json.dumps({"file_id": str(file_id), "workspace_id": str(workspace_id)})

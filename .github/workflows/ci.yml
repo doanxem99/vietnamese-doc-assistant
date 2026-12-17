@@ -64,6 +64,8 @@ jobs:
 
   compose:
     runs-on: ubuntu-latest
+    env:
+      OPENCODE_API_KEY: test-key
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config
