@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field
+
+from core.llm.interfaces import (
+    ChatMessage,
+    ChatResponse,
+    EmbeddingResponse,
+    LLMProviderError,
+    TokenUsage,
+    ToolCall,
+    ToolDefinition,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "https://opencode.ai/inference/go"
+DEFAULT_CHAT_MODEL = "deepseek-v4.1-flash"
+DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
+RETRYABLE_STATUS_CODES = {408, 429}
+
+
+class OpenCodeGoConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    api_key: str = Field(repr=False)
+    base_url: str = DEFAULT_BASE_URL
+    chat_model: str = DEFAULT_CHAT_MODEL
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    timeout_seconds: float = 60.0
+    max_retries: int = 2
+    backoff_seconds: float = 0.5
+
+    @classmethod
+    def from_env(cls) -> OpenCodeGoConfig:
+        api_key = os.environ.get("OPENCODE_API_KEY", "").strip()
+        if not api_key or api_key == "replace-me":
+            raise ValueError("OPENCODE_API_KEY is required")
+        return cls(
+            api_key=api_key,
+            base_url=_env_or_default("OPENCODE_BASE_URL", DEFAULT_BASE_URL),
+            chat_model=_env_or_default("LLM_MODEL", DEFAULT_CHAT_MODEL),
+            embedding_model=_env_or_default("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        )
+
+
+def _env_or_default(name: str, default: str) -> str:
+    value = os.environ.get(name, "").strip()
+    return value or default
+
+
+class OpenCodeGoClient:
+    def __init__(
+        self,
+        config: OpenCodeGoConfig,
+        *,
+        http_client: httpx2.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._config = config
+        self._client = http_client or httpx2.Client()
+        self._sleep = sleep
+        self._session_id = f"ses_{uuid.uuid4().hex}"
+
+    def chat(
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolDefinition] | None = None,
+        *,
+        temperature: float = 0.0,
+        session_id: str | None = None,
+    ) -> ChatResponse:
+        payload: dict[str, Any] = {
+            "model": self._config.chat_model,
+            "messages": [message.to_openai() for message in messages],
+            "temperature": temperature,
+        }
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                }
+                for tool in tools
+            ]
+
+        headers = self._auth_headers()
+        headers["x-opencode-session"] = session_id or self._session_id
+        data = self._post_json(
+            f"{self._base_url}/openai/v1/chat/completions",
+            payload,
+            headers,
+        )
+        return self._parse_chat_response(data)
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
+        if not texts:
+            return EmbeddingResponse(vectors=[])
+
+        data = self._post_json(
+            f"{self._base_url}/openai/v1/embeddings",
+            {"model": self._config.embedding_model, "input": list(texts)},
+            self._auth_headers(),
+        )
+        return self._parse_embedding_response(data, expected_count=len(texts))
+
+    @property
+    def _base_url(self) -> str:
+        return self._config.base_url.rstrip("/")
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._config.api_key}"}
+
+    def _post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
+        attempt = 0
+        while True:
+            try:
+                response = self._client.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self._config.timeout_seconds,
+                )
+            except (httpx2.TimeoutException, httpx2.TransportError) as exc:
+                if attempt >= self._config.max_retries:
+                    raise LLMProviderError(
+                        f"OpenCode Go request failed: {type(exc).__name__}"
+                    ) from exc
+                self._wait_before_retry(attempt)
+                attempt += 1
+                continue
+
+            if response.status_code >= 400:
+                if self._is_retryable(response.status_code) and attempt < self._config.max_retries:
+                    logger.warning(
+                        "OpenCode Go request failed with HTTP %s; retrying",
+                        response.status_code,
+                    )
+                    self._wait_before_retry(attempt)
+                    attempt += 1
+                    continue
+                raise LLMProviderError(
+                    f"OpenCode Go request failed with HTTP {response.status_code}"
+                )
+
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise LLMProviderError("OpenCode Go returned invalid JSON") from exc
+            if not isinstance(data, dict):
+                raise LLMProviderError("OpenCode Go returned an unexpected JSON payload")
+            return data
+
+    def _wait_before_retry(self, attempt: int) -> None:
+        delay = self._config.backoff_seconds * (2**attempt)
+        if delay > 0:
+            self._sleep(delay)
+
+    @staticmethod
+    def _is_retryable(status_code: int) -> bool:
+        return status_code >= 500 or status_code in RETRYABLE_STATUS_CODES
+
+    def _parse_chat_response(self, data: dict[str, Any]) -> ChatResponse:
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise LLMProviderError("OpenCode Go chat response has no choices")
+        first_choice = choices[0]
+        if not isinstance(first_choice, dict):
+            raise LLMProviderError("OpenCode Go chat response has an invalid choice")
+        message = first_choice.get("message")
+        if not isinstance(message, dict):
+            raise LLMProviderError("OpenCode Go chat response has no message")
+
+        raw_content = message.get("content")
+        content = raw_content if isinstance(raw_content, str) else ""
+        tool_calls = self._parse_tool_calls(message.get("tool_calls"))
+        finish_reason = first_choice.get("finish_reason")
+        model = data.get("model")
+        return ChatResponse(
+            content=content,
+            tool_calls=tool_calls,
+            usage=_parse_usage(data.get("usage")),
+            model=model if isinstance(model, str) else None,
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        )
+
+    @staticmethod
+    def _parse_tool_calls(raw_tool_calls: Any) -> list[ToolCall]:
+        if raw_tool_calls is None:
+            return []
+        if not isinstance(raw_tool_calls, list):
+            raise LLMProviderError("OpenCode Go returned invalid tool calls")
+
+        tool_calls: list[ToolCall] = []
+        for raw_tool_call in raw_tool_calls:
+            if not isinstance(raw_tool_call, dict):
+                raise LLMProviderError("OpenCode Go returned invalid tool call")
+            function = raw_tool_call.get("function")
+            if not isinstance(function, dict):
+                raise LLMProviderError("OpenCode Go returned invalid tool call")
+            name = function.get("name")
+            raw_arguments = function.get("arguments", "{}")
+            if not isinstance(name, str) or not isinstance(raw_arguments, str):
+                raise LLMProviderError("OpenCode Go returned invalid tool call")
+            try:
+                arguments = json.loads(raw_arguments)
+            except json.JSONDecodeError as exc:
+                raise LLMProviderError("OpenCode Go returned invalid tool arguments JSON") from exc
+            if not isinstance(arguments, dict):
+                raise LLMProviderError("OpenCode Go tool arguments must be a JSON object")
+            tool_calls.append(
+                ToolCall(
+                    id=str(raw_tool_call.get("id", "")),
+                    name=name,
+                    arguments=arguments,
+                )
+            )
+        return tool_calls
+
+    @staticmethod
+    def _parse_embedding_response(
+        data: dict[str, Any],
+        *,
+        expected_count: int,
+    ) -> EmbeddingResponse:
+        raw_items = data.get("data")
+        if not isinstance(raw_items, list):
+            raise LLMProviderError("OpenCode Go embedding response has no data")
+
+        indexed: list[tuple[int, list[float]]] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                raise LLMProviderError("OpenCode Go embedding response has invalid data")
+            index = raw_item.get("index")
+            embedding = raw_item.get("embedding")
+            if (
+                not isinstance(index, int)
+                or not isinstance(embedding, list)
+                or not all(isinstance(value, (int, float)) for value in embedding)
+            ):
+                raise LLMProviderError("OpenCode Go embedding response has invalid data")
+            indexed.append((index, [float(value) for value in embedding]))
+
+        if len(indexed) != expected_count:
+            raise LLMProviderError("OpenCode Go returned an unexpected number of embeddings")
+        indexed.sort(key=lambda item: item[0])
+        model = data.get("model")
+        return EmbeddingResponse(
+            vectors=[vector for _, vector in indexed],
+            usage=_parse_usage(data.get("usage")),
+            model=model if isinstance(model, str) else None,
+        )
+
+
+def _parse_usage(raw_usage: Any) -> TokenUsage:
+    if not isinstance(raw_usage, dict):
+        return TokenUsage()
+    prompt_tokens = _parse_int(raw_usage.get("prompt_tokens"))
+    completion_tokens = _parse_int(raw_usage.get("completion_tokens"))
+    total_tokens = _parse_int(raw_usage.get("total_tokens"))
+    cost = raw_usage.get("cost")
+    cost_usd = float(cost) if isinstance(cost, (int, float)) else None
+    return TokenUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        cost_usd=cost_usd,
+    )
+
+
+def _parse_int(value: Any) -> int:
+    return value if isinstance(value, int) else 0
