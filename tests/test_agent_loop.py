@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import psycopg
 
-from core.agent.loop import Agent
+from core.agent.loop import LIMIT_ANSWER, Agent
 from core.agent.tools import ToolOutput
 from core.agent.verifier import REFUSAL_ANSWER
 from core.llm import ChatMessage, ChatResponse, TokenUsage, ToolCall, ToolDefinition
@@ -105,6 +105,39 @@ def tool_response(
         ),
         finish_reason="tool_calls",
     )
+
+
+def parallel_tool_response(
+    calls: list[tuple[str, str, dict[str, Any]]],
+    *,
+    total_tokens: int = 10,
+) -> ChatResponse:
+    return ChatResponse(
+        content="",
+        tool_calls=[
+            ToolCall(id=call_id, name=name, arguments=arguments)
+            for call_id, name, arguments in calls
+        ],
+        usage=TokenUsage(
+            prompt_tokens=total_tokens, completion_tokens=1, total_tokens=total_tokens
+        ),
+        finish_reason="tool_calls",
+    )
+
+
+def assert_all_tool_calls_answered(messages: list[ChatMessage]) -> None:
+    answered_ids: list[str] = []
+    for message in messages:
+        if message.role == "tool":
+            assert message.tool_call_id is not None
+            answered_ids.append(message.tool_call_id)
+    pending_ids = [
+        tool_call.id
+        for message in messages
+        if message.role == "assistant"
+        for tool_call in message.tool_calls
+    ]
+    assert sorted(answered_ids) == sorted(pending_ids)
 
 
 def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
@@ -301,7 +334,8 @@ def test_tool_call_limit_returns_limit_answer(
     assert result.limit_reached is True
     assert result.verifier_passed is False
     assert len(toolkit.calls) == 12
-    assert llm.calls == 12
+    assert llm.calls == 13
+    assert result.answer == LIMIT_ANSWER
     assert "giới hạn" in result.answer.lower()
     assert "còn thiếu" in result.answer.lower()
 
@@ -316,7 +350,15 @@ def test_time_limit_returns_limit_answer(db_conn: psycopg.Connection[dict[str, A
         return ToolOutput(content="[]", data=[])
 
     toolkit = FakeToolkit(handler)
-    llm = ScriptedLLM([tool_response("list_files", {})])
+    llm = ScriptedLLM(
+        [
+            tool_response("list_files", {}),
+            tool_response(
+                "final_answer",
+                {"answer": "Thời hạn là 30 ngày.", "citations": [], "artifacts": []},
+            ),
+        ]
+    )
 
     result = Agent(
         llm=llm,
@@ -328,9 +370,210 @@ def test_time_limit_returns_limit_answer(db_conn: psycopg.Connection[dict[str, A
     ).run("Liệt kê tệp")
 
     assert result.limit_reached is True
+    assert result.verifier_passed is False
+    assert result.answer == LIMIT_ANSWER
     assert len(toolkit.calls) == 1
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2
     assert "giới hạn" in result.answer.lower()
+
+
+def test_limit_fallback_returns_verified_answer(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Limit fallback passes")
+    db_conn.commit()
+    chunk = make_chunk()
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn thanh toán"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_tool_calls=1,
+    ).run("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert result.limit_reached is True
+    assert result.verifier_passed is True
+    assert result.answer == "Thời hạn thanh toán là 30 ngày [1]."
+    assert result.citations == [chunk.chunk_id]
+    assert result.model_calls == 2
+    fallback_messages = llm.calls[1][0]
+    assert fallback_messages[-1].role == "user"
+    assert "Đã hết lượt gọi công cụ" in (fallback_messages[-1].content or "")
+    assert [tool.name for tool in llm.calls[1][1] or []] == ["final_answer"]
+
+
+def test_limit_fallback_failure_returns_limit_answer(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Limit fallback fails")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            tool_response("list_files", {}),
+            tool_response(
+                "final_answer",
+                {"answer": "Thời hạn là 30 ngày.", "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_tool_calls=1,
+    ).run("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert result.limit_reached is True
+    assert result.verifier_passed is False
+    assert result.answer == LIMIT_ANSWER
+    assert result.model_calls == 2
+
+
+def test_limit_in_parallel_batch_answers_skipped_calls(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Limit parallel")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            parallel_tool_response(
+                [
+                    ("call_1", "list_files", {}),
+                    ("call_2", "list_files", {}),
+                    ("call_3", "list_files", {}),
+                ]
+            ),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_tool_calls=1,
+    ).run("Liệt kê tệp")
+
+    assert result.limit_reached is True
+    assert result.verifier_passed is True
+    assert result.answer == REFUSAL_ANSWER
+    assert len(toolkit.calls) == 1
+    fallback_messages = llm.calls[1][0]
+    assert_all_tool_calls_answered(fallback_messages)
+    skipped = [
+        message
+        for message in fallback_messages
+        if message.role == "tool" and message.tool_call_id in {"call_2", "call_3"}
+    ]
+    assert {message.tool_call_id for message in skipped} == {"call_2", "call_3"}
+    assert all("Bị bỏ qua" in (message.content or "") for message in skipped)
+
+
+def test_failed_final_answer_answers_later_parallel_calls(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Final answer parallel")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            parallel_tool_response(
+                [
+                    (
+                        "call_bad",
+                        "final_answer",
+                        {"answer": "Thời hạn là 45 ngày.", "citations": [], "artifacts": []},
+                    ),
+                    ("call_extra", "list_files", {}),
+                ]
+            ),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).run("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert result.verifier_passed is True
+    assert result.answer == REFUSAL_ANSWER
+    assert toolkit.calls == []
+    retry_messages = llm.calls[1][0]
+    assert_all_tool_calls_answered(retry_messages)
+    skipped = next(
+        message
+        for message in retry_messages
+        if message.role == "tool" and message.tool_call_id == "call_extra"
+    )
+    assert "Bị bỏ qua" in (skipped.content or "")
+
+
+def test_final_answer_does_not_count_toward_tool_call_limit(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Final answer budget")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            tool_response(
+                "final_answer",
+                {"answer": "Thời hạn là 45 ngày.", "citations": [], "artifacts": []},
+            ),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_tool_calls=1,
+    ).run("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert result.verifier_passed is True
+    assert result.limit_reached is False
+    assert result.answer == REFUSAL_ANSWER
+    assert result.model_calls == 2
+    assert len(llm.calls[1][1] or []) > 1
 
 
 def test_run_python_retry_is_allowed_and_artifact_verifies(
