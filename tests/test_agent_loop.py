@@ -200,6 +200,13 @@ def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
         "final_answer",
     }
     assert "Không tìm thấy thông tin này" in (llm.calls[0][0][0].content or "")
+    system_content = llm.calls[0][0][0].content or ""
+    assert "12 lượt gọi công cụ" in system_content
+    assert "search_documents một hoặc hai lần" in system_content
+    assert "run_python một lần" in system_content
+    tool_messages = [message for message in llm.calls[1][0] if message.role == "tool"]
+    assert tool_messages[0].content is not None
+    assert tool_messages[0].content.endswith("[Còn 11/12 lượt gọi công cụ]")
 
     run_row = db_conn.execute(
         "SELECT question, final_answer, verifier_result, total_tokens FROM run_logs WHERE id = %s",
@@ -548,6 +555,41 @@ def test_failed_final_answer_answers_later_parallel_calls(
         if message.role == "tool" and message.tool_call_id == "call_extra"
     )
     assert "Bị bỏ qua" in (skipped.content or "")
+
+
+def test_tool_messages_report_remaining_budget(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Budget")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            tool_response("list_files", {}),
+            tool_response("list_files", {}),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).run("Liệt kê tệp")
+
+    assert result.verifier_passed is True
+    second_call_tool = next(message for message in llm.calls[1][0] if message.role == "tool")
+    third_call_tools = [message for message in llm.calls[2][0] if message.role == "tool"]
+    assert second_call_tool.content is not None
+    assert second_call_tool.content.endswith("[Còn 11/12 lượt gọi công cụ]")
+    assert [message.content for message in third_call_tools] == [
+        "[]\n[Còn 11/12 lượt gọi công cụ]",
+        "[]\n[Còn 10/12 lượt gọi công cụ]",
+    ]
 
 
 def test_workspace_summary_is_appended_to_system_prompt(
