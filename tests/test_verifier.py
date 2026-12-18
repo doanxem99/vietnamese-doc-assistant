@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from core.agent.self_check import self_check_answer
+from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.verifier import REFUSAL_ANSWER, verify_answer
 from core.retrieval.hybrid import RetrievedChunk
 
@@ -165,3 +165,49 @@ def test_self_check_accepts_answer_within_citation_count() -> None:
     )
 
     assert result.passed is True
+
+
+def test_prune_citations_drops_unsupported_chunk_and_renumbers_markers() -> None:
+    relevant = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    unrelated = make_chunk("Điều 8. Bảo mật thông tin nội bộ.")
+
+    answer, citations = prune_citations(
+        "Thời hạn thanh toán là 30 ngày [1][2].",
+        [relevant.chunk_id, unrelated.chunk_id],
+        {relevant.chunk_id: relevant, unrelated.chunk_id: unrelated},
+    )
+
+    assert citations == [relevant.chunk_id]
+    assert answer == "Thời hạn thanh toán là 30 ngày [1]."
+
+
+def test_prune_citations_renumbers_kept_citation_after_middle_drop() -> None:
+    first = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    middle = make_chunk("Điều 8. Bảo mật thông tin nội bộ.")
+    last = make_chunk("Giá sản phẩm là 1.200.000 đồng.")
+
+    answer, citations = prune_citations(
+        "Thời hạn là 30 ngày [1]; giá là 1.200.000 đồng [3].",
+        [first.chunk_id, middle.chunk_id, last.chunk_id],
+        {
+            first.chunk_id: first,
+            middle.chunk_id: middle,
+            last.chunk_id: last,
+        },
+    )
+
+    assert citations == [first.chunk_id, last.chunk_id]
+    assert answer == "Thời hạn là 30 ngày [1]; giá là 1.200.000 đồng [2]."
+
+
+def test_prune_citations_keeps_at_least_one_citation_for_answer() -> None:
+    chunk = make_chunk("Chính sách nghỉ phép hằng năm.")
+
+    answer, citations = prune_citations(
+        "Kết quả là 99 [1].",
+        [chunk.chunk_id],
+        {chunk.chunk_id: chunk},
+    )
+
+    assert citations == [chunk.chunk_id]
+    assert answer == "Kết quả là 99 [1]."

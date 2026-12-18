@@ -10,7 +10,7 @@ import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.agent.prompts import system_prompt_with_workspace, verifier_retry_message
-from core.agent.self_check import self_check_answer
+from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
 from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
 from core.llm import ChatMessage, LLMClient, ToolCall
@@ -266,8 +266,12 @@ class Agent:
                     return limit_result(reason)
                 tool_call = response.tool_calls[0]
                 answer_text, citations, artifacts, extra_errors = parse_final_answer(tool_call)
-                arguments = tool_call.arguments
-                step_arguments: dict[str, Any] = arguments
+                answer_text, citations = prune_citations(answer_text, citations, seen_chunks)
+                step_arguments = {
+                    **tool_call.arguments,
+                    "answer": answer_text,
+                    "citations": [str(citation) for citation in citations],
+                }
             else:
                 answer_text = (response.content or "").strip()
                 extra_errors = []
@@ -388,7 +392,12 @@ class Agent:
             for tool_index, tool_call in enumerate(tool_calls):
                 if tool_call.name == "final_answer":
                     answer_text, citations, artifacts, extra_errors = parse_final_answer(tool_call)
-                    arguments = tool_call.arguments
+                    answer_text, citations = prune_citations(answer_text, citations, seen_chunks)
+                    arguments = {
+                        **tool_call.arguments,
+                        "answer": answer_text,
+                        "citations": [str(citation) for citation in citations],
+                    }
                     verifier_attempts += 1
                     verifier = self_check_answer(
                         answer=answer_text,

@@ -204,6 +204,7 @@ def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
     assert "12 lượt gọi công cụ" in system_content
     assert "search_documents một hoặc hai lần" in system_content
     assert "run_python một lần" in system_content
+    assert "một chunk cho mỗi ý" in system_content
     tool_messages = [message for message in llm.calls[1][0] if message.role == "tool"]
     assert tool_messages[0].content is not None
     assert tool_messages[0].content.endswith("[Còn 11/12 lượt gọi công cụ]")
@@ -233,6 +234,48 @@ def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
     assert payload["tool_name"] == "search_documents"
     assert "arguments" in payload
     assert "result" in payload
+
+
+def test_agent_prunes_irrelevant_citation_before_verification(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Prune citations")
+    db_conn.commit()
+    relevant = make_chunk()
+    unrelated = make_chunk("Điều 8. Bảo mật thông tin nội bộ.")
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps(
+                [
+                    relevant.model_dump(mode="json"),
+                    unrelated.model_dump(mode="json"),
+                ],
+                ensure_ascii=False,
+            ),
+            data=[relevant, unrelated],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn thanh toán"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1][2].",
+                    "citations": [str(relevant.chunk_id), str(unrelated.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.citations == [relevant.chunk_id]
+    assert result.answer == "Thời hạn thanh toán là 30 ngày [1]."
 
 
 def test_verifier_sends_answer_back_once_and_accepts_correction(
