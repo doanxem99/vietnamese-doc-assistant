@@ -125,6 +125,20 @@ class SandboxRunner:
             "-",
         ]
 
+    @staticmethod
+    def _safe_data_target(name: str) -> Path | None:
+        candidate = Path(name)
+        if candidate.is_absolute():
+            return None
+        parts = candidate.parts
+        if not parts or any(part in {"", ".", ".."} for part in parts):
+            return None
+        if len(parts) == 1:
+            return Path(parts[0])
+        if len(parts) == 2 and parts[0] == "clean":
+            return Path("clean") / parts[1]
+        return None
+
     def _prepare_named_data_dir(
         self,
         workspace_id: UUID,
@@ -140,11 +154,17 @@ class SandboxRunner:
             source = (upload_root / storage_path).resolve()
             if upload_root not in source.parents or not source.is_file():
                 continue
-            safe_name = Path(original_name).name
-            if not safe_name or safe_name in used_names:
+            target_relative = self._safe_data_target(original_name)
+            if target_relative is None:
                 continue
-            used_names.add(safe_name)
-            target = staging_dir / safe_name
+            used_key = target_relative.as_posix()
+            if used_key in used_names:
+                continue
+            used_names.add(used_key)
+            target = staging_dir / target_relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.parent != staging_dir:
+                target.parent.chmod(0o755)
             shutil.copyfile(source, target)
             target.chmod(0o644)
         return staging_dir

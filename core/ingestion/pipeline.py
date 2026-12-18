@@ -4,9 +4,11 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+import pandas as pd
 import psycopg
 import pymupdf
 
@@ -140,7 +142,23 @@ def process_ingestion_job(
         path = storage.resolve(file_record.storage_path)
         profile_payload: dict[str, Any] | None = None
         if file_record.file_type in {"xlsx", "csv"}:
-            profile = profile_spreadsheet(path, file_record.file_type)
+            original_storage_path = Path(file_record.storage_path)
+
+            def write_clean_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
+                safe_sheet = sheet_name.replace("/", "_").replace("\\", "_").strip() or "sheet"
+                clean_relative = (
+                    original_storage_path.parent / f"{original_storage_path.stem}_{safe_sheet}.csv"
+                ).as_posix()
+                target = storage.resolve(clean_relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                dataframe.to_csv(target, index=False, encoding="utf-8", date_format="%Y-%m-%d")
+                return clean_relative
+
+            profile = profile_spreadsheet(
+                path,
+                file_record.file_type,
+                clean_writer=write_clean_csv,
+            )
             chunk_inputs = profile_summary_chunks(profile)
             profile_payload = profile.model_dump()
         elif file_record.file_type in {"pdf", "docx"}:

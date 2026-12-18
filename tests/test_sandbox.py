@@ -121,6 +121,21 @@ def test_run_python_mounts_named_workspace_files(sandbox_env: SandboxEnv) -> Non
     assert not any(staging.rglob("*")) if staging.exists() else True
 
 
+def test_run_python_mounts_named_clean_files(sandbox_env: SandboxEnv) -> None:
+    source = sandbox_env.upload_dir / str(sandbox_env.workspace_id) / "clean_source.csv"
+    source.write_text("Ngày,Số tiền\n2026-01-01,1000\n", encoding="utf-8")
+    source.chmod(0o644)
+
+    result = sandbox_env.runner.run_python(
+        sandbox_env.workspace_id,
+        'print(open("/data/clean/expenses_2026_CSV.csv", encoding="utf-8").read())',
+        data_files={"clean/expenses_2026_CSV.csv": f"{sandbox_env.workspace_id}/clean_source.csv"},
+    )
+
+    assert result.exit_code == 0
+    assert "2026-01-01,1000" in result.stdout
+
+
 def test_run_python_can_read_xlsx_with_pandas(sandbox_env: SandboxEnv) -> None:
     from openpyxl import Workbook
 

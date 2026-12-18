@@ -37,6 +37,15 @@ def test_profile_expenses_csv_and_inventory_workbook(spreadsheets_dir: Path) -> 
     assert inventory.sheets[0].row_count == 240
 
 
+def test_profile_expenses_detects_mixed_date_and_amount_formats(spreadsheets_dir: Path) -> None:
+    expenses = profile_spreadsheet(spreadsheets_dir / "expenses_2026.csv", "csv")
+
+    problems = expenses.sheets[0].detected_problems
+    assert "Cột Ngày có 3 định dạng ngày: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy" in problems
+    assert "Cột Số tiền là văn bản có dấu chấm phân cách hàng nghìn và hậu tố đ" in problems
+    assert expenses.sheets[0].clean_csv_path is None
+
+
 def test_profile_summary_chunks_are_searchable_and_page_less(spreadsheets_dir: Path) -> None:
     profile = profile_spreadsheet(spreadsheets_dir / "sales_2026.xlsx", "xlsx")
 

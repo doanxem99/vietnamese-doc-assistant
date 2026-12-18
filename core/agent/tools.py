@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -106,6 +107,17 @@ class AgentToolkit(Protocol):
     def execute(self, tool_name: str, arguments: dict[str, Any]) -> ToolOutput: ...
 
 
+def _parse_profile_value(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, str):
+        try:
+            parsed: Any = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    else:
+        parsed = value
+    return parsed if isinstance(parsed, dict) else None
+
+
 class WorkspaceToolkit:
     def __init__(
         self,
@@ -195,12 +207,31 @@ class WorkspaceToolkit:
                 if not isinstance(code, str) or not code.strip():
                     raise ValueError("code must be a non-empty string")
                 rows = self._conn.execute(
-                    "SELECT original_name, storage_path FROM files "
+                    "SELECT original_name, storage_path, profile FROM files "
                     "WHERE workspace_id = %s AND status = 'ready' "
                     "ORDER BY created_at, id",
                     (self._workspace_id,),
                 ).fetchall()
-                data_files = {str(row["original_name"]): str(row["storage_path"]) for row in rows}
+                data_files: dict[str, str] = {}
+                for row in rows:
+                    original_name = str(row["original_name"])
+                    storage_path = str(row["storage_path"])
+                    data_files[original_name] = storage_path
+                    profile = _parse_profile_value(row["profile"])
+                    if profile is None:
+                        continue
+                    raw_sheets = profile.get("sheets", [])
+                    if not isinstance(raw_sheets, list):
+                        continue
+                    for raw_sheet in raw_sheets:
+                        if not isinstance(raw_sheet, dict):
+                            continue
+                        clean_path = raw_sheet.get("clean_csv_path")
+                        if not isinstance(clean_path, str) or not clean_path:
+                            continue
+                        sheet_name = str(raw_sheet.get("name", ""))
+                        clean_name = f"clean/{Path(original_name).stem}_{sheet_name}.csv"
+                        data_files[clean_name] = clean_path
                 result = self._sandbox_runner.run_python(
                     self._workspace_id,
                     code,
