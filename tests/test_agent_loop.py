@@ -8,10 +8,18 @@ from uuid import uuid4
 import psycopg
 
 from core.agent.loop import LIMIT_ANSWER, Agent
+from core.agent.prompts import build_workspace_summary
 from core.agent.tools import ToolOutput
 from core.agent.verifier import REFUSAL_ANSWER
 from core.llm import ChatMessage, ChatResponse, TokenUsage, ToolCall, ToolDefinition
-from core.repository import create_workspace
+from core.models import ChunkInsert
+from core.repository import (
+    create_file,
+    create_workspace,
+    replace_chunks,
+    set_file_profile,
+    set_file_status,
+)
 from core.retrieval.hybrid import RetrievedChunk
 from core.sandbox.runner import RunPythonResult
 
@@ -540,6 +548,165 @@ def test_failed_final_answer_answers_later_parallel_calls(
         if message.role == "tool" and message.tool_call_id == "call_extra"
     )
     assert "Bị bỏ qua" in (skipped.content or "")
+
+
+def test_workspace_summary_is_appended_to_system_prompt(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Summary")
+    contract = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="customer_contract_an_nhien.pdf",
+        file_type="pdf",
+        size_bytes=100,
+        storage_path="uploads/customer_contract_an_nhien.pdf",
+    )
+    replace_chunks(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=contract.id,
+        chunks=[
+            ChunkInsert(
+                page_number=1,
+                section="Điều 1",
+                chunk_index=0,
+                content="Điều 1. Phạm vi hợp đồng",
+            ),
+            ChunkInsert(
+                page_number=2,
+                section="Điều 2",
+                chunk_index=0,
+                content="Điều 2. Chiết khấu theo doanh số",
+            ),
+        ],
+    )
+    expenses = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="expenses_2026.csv",
+        file_type="csv",
+        size_bytes=100,
+        storage_path="uploads/expenses_2026.csv",
+    )
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=expenses.id,
+        profile={
+            "sheets": [
+                {
+                    "name": "CSV",
+                    "columns": ["Ngày", "Số tiền"],
+                    "dtypes": {"Ngày": "object", "Số tiền": "object"},
+                    "row_count": 600,
+                    "sample_rows": [
+                        {"Ngày": "02/01/2026", "Số tiền": "1.200.000 đ"},
+                        {"Ngày": "2026-01-03", "Số tiền": "1200000"},
+                    ],
+                    "detected_problems": ["Cột Ngày có nhiều định dạng"],
+                    "clean_csv_path": "uploads/clean/expenses_2026_CSV.csv",
+                }
+            ]
+        },
+    )
+    sales = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="sales_2026.xlsx",
+        file_type="xlsx",
+        size_bytes=100,
+        storage_path="uploads/sales_2026.xlsx",
+    )
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=sales.id,
+        profile={
+            "sheets": [
+                {
+                    "name": "Đơn hàng",
+                    "columns": ["Ngày đặt", "Khách hàng", "Mã hàng", "Số lượng", "Đơn giá"],
+                    "dtypes": {
+                        "Ngày đặt": "datetime64[ns]",
+                        "Khách hàng": "object",
+                        "Mã hàng": "object",
+                        "Số lượng": "int64",
+                        "Đơn giá": "int64",
+                    },
+                    "row_count": 3000,
+                    "sample_rows": [{"Ngày đặt": "2026-01-02", "Khách hàng": "An Nhiên"}],
+                    "detected_problems": [],
+                },
+                {
+                    "name": "Tồn kho",
+                    "columns": ["Mã hàng", "Kho", "Số lượng"],
+                    "dtypes": {
+                        "Mã hàng": "object",
+                        "Kho": "object",
+                        "Số lượng": "int64",
+                    },
+                    "row_count": 80,
+                    "sample_rows": [{"Mã hàng": "HH-001", "Kho": "Kho Đà Nẵng"}],
+                    "detected_problems": [],
+                },
+            ]
+        },
+    )
+    for record in (contract, expenses, sales):
+        set_file_status(
+            db_conn,
+            workspace_id=workspace.id,
+            file_id=record.id,
+            status="ready",
+        )
+    db_conn.commit()
+
+    summary = build_workspace_summary(db_conn, workspace.id)
+    assert summary is not None
+    assert "customer_contract_an_nhien.pdf (pdf, 2 trang)" in summary
+    assert "/data/clean/expenses_2026_CSV.csv" in summary
+    assert "Cột Ngày có nhiều định dạng" in summary
+    assert "Số tiền (object)" in summary
+    assert '{"Ngày": "02/01/2026", "Số tiền": "1.200.000 đ"}' in summary
+    assert "sales_2026.xlsx (xlsx)" in summary
+    assert "Sheet 'Đơn hàng': 3000 dòng" in summary
+    assert "Sheet 'Tồn kho': 80 dòng" in summary
+
+    llm = ScriptedLLM(
+        [
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            )
+        ]
+    )
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]"))
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        workspace_summary=summary,
+    ).run("Liệt kê tệp")
+    assert result.verifier_passed is True
+
+    system_message = llm.calls[0][0][0].content or ""
+    for expected in (
+        "customer_contract_an_nhien.pdf",
+        "expenses_2026.csv",
+        "sales_2026.xlsx",
+        "Ngày",
+        "Số tiền",
+        "Ngày đặt",
+        "Khách hàng",
+        "Mã hàng",
+        "Số lượng",
+        "Đơn giá",
+        "Kho",
+    ):
+        assert expected in system_message
+    assert "/data/expenses_2026.csv" not in system_message
 
 
 def test_final_answer_does_not_count_toward_tool_call_limit(

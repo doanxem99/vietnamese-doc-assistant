@@ -24,6 +24,7 @@ from apps.api.dependencies import (
     get_storage,
 )
 from core.agent.loop import Agent, AgentRunResult
+from core.agent.prompts import build_workspace_summary
 from core.agent.tools import WorkspaceToolkit
 from core.models import FileRecord, Workspace
 from core.queue import JobQueue
@@ -331,6 +332,7 @@ def ask_question_endpoint(
                     conn=conn,
                     workspace_id=workspace_id,
                     conversation_id=payload.conversation_id,
+                    workspace_summary=build_workspace_summary(conn, workspace_id),
                 )
                 result = agent.run(question)
                 for piece in _chunk_answer(result.answer):
