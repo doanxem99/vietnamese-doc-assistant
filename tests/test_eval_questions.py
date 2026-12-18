@@ -150,6 +150,27 @@ def test_schema_rejects_invalid_questions_and_sets() -> None:
         )
 
 
+def test_mixed_discount_answers_apply_monthly_tiers() -> None:
+    questions = {question.id: question for question in load_questions(QUESTION_FILE)}
+
+    assert questions["q031"].expected_answer == "57.566.130 đồng"
+    assert questions["q035"].expected_answer == "55.244.700 đồng"
+    assert questions["q039"].expected_answer == "66.138.080 đồng"
+
+    discount_questions = [
+        question
+        for question in questions.values()
+        if question.type == "mixed" and "chiết khấu" in question.question
+    ]
+    assert len(discount_questions) == 12
+    for question in discount_questions:
+        assert question.source_page == 2
+        reference = question.reference_calculation or ""
+        assert "theo tổng doanh số thanh toán trong tháng" in reference
+        assert reference.count("mức chiết khấu") == 4
+        assert reference.count("giảm giá") == 4
+
+
 def test_generated_questions_are_deterministic_and_match_committed_file(tmp_path: Path) -> None:
     first = tmp_path / "first.jsonl"
     second = tmp_path / "second.jsonl"
