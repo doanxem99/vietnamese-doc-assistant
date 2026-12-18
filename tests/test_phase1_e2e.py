@@ -18,7 +18,13 @@ from core.llm import (
     ToolDefinition,
 )
 from core.models import ChunkInsert
-from core.repository import create_file, create_workspace, replace_chunks, set_file_status
+from core.repository import (
+    create_file,
+    create_workspace,
+    replace_chunks,
+    set_file_profile,
+    set_file_status,
+)
 from core.sandbox.runner import RunPythonResult
 
 
@@ -46,6 +52,7 @@ class FixedEmbedder:
 class FakeSandbox:
     def __init__(self) -> None:
         self.run_id = uuid4()
+        self.data_files: dict[str, str] | None = None
 
     def run_python(
         self,
@@ -54,7 +61,8 @@ class FakeSandbox:
         *,
         data_files: dict[str, str] | None = None,
     ) -> RunPythonResult:
-        del workspace_id, code, data_files
+        del workspace_id, code
+        self.data_files = data_files
         return RunPythonResult(
             run_id=self.run_id,
             stdout="3136217000\n",
@@ -123,6 +131,59 @@ def _run(
         conn=conn,
         workspace_id=workspace_id,
     ).run("Câu hỏi kiểm thử")
+
+
+def test_workspace_toolkit_passes_clean_files_to_sandbox(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Clean mapping")
+    file_record = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="expenses_2026.csv",
+        file_type="csv",
+        size_bytes=100,
+        storage_path=f"{workspace.id}/expenses.csv",
+    )
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=file_record.id,
+        profile={
+            "sheets": [
+                {
+                    "name": "CSV",
+                    "columns": ["Ngày", "Số tiền"],
+                    "dtypes": {"Ngày": "str", "Số tiền": "int64"},
+                    "row_count": 1,
+                    "sample_rows": [],
+                    "clean_csv_path": f"{workspace.id}/expenses_CSV.csv",
+                }
+            ]
+        },
+    )
+    set_file_status(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=file_record.id,
+        status="ready",
+    )
+    db_conn.commit()
+    sandbox = FakeSandbox()
+    toolkit = WorkspaceToolkit(
+        conn=db_conn,
+        workspace_id=workspace.id,
+        embedder=FixedEmbedder(),
+        sandbox_runner=sandbox,  # type: ignore[arg-type]
+    )
+
+    output = toolkit.execute("run_python", {"code": "print(1)"})
+
+    assert output.is_error is False
+    assert sandbox.data_files == {
+        "expenses_2026.csv": f"{workspace.id}/expenses.csv",
+        "clean/expenses_2026_CSV.csv": f"{workspace.id}/expenses_CSV.csv",
+    }
 
 
 def test_e2e_document_lookup_question(db_conn: psycopg.Connection[dict[str, Any]]) -> None:

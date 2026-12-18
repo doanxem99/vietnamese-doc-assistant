@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pandas as pd
 import psycopg
 import pytest
 import redis
@@ -17,11 +18,11 @@ from apps.worker.main import Worker
 from core.ingestion.pipeline import process_ingestion_job
 from core.llm import EmbeddingResponse, TokenUsage
 from core.models import FileRecord
-from core.queue import RedisJobQueue
+from core.queue import IngestionJob, RedisJobQueue
 from core.repository import create_file, create_workspace, get_file
 from core.storage import FileStorage
 from evals.data.generate_documents import generate_documents
-from evals.data.generate_spreadsheets import generate_spreadsheets
+from evals.data.generate_spreadsheets import generate_expense_rows, generate_spreadsheets
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -304,6 +305,64 @@ def test_spreadsheet_ingestion_stores_profile_and_summary_chunks(
     assert all(chunk["has_embedding"] for chunk in chunks)
     assert "Đơn hàng" in chunks[0]["content"]
     queue.close()
+
+
+def test_csv_ingestion_writes_clean_copy_and_reports_problems(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    sample_files: Path,
+) -> None:
+    workspace = create_workspace(db_conn, "Clean spreadsheet workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "expenses_2026.csv").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".csv",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="expenses_2026.csv",
+        file_type="csv",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+    )
+
+    assert outcome.status == "ready"
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.profile is not None
+    sheet = stored.profile["sheets"][0]
+    assert (
+        "Cột Ngày có 3 định dạng ngày: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy"
+        in sheet["detected_problems"]
+    )
+    assert any(
+        "Số tiền" in problem and "dấu chấm" in problem for problem in sheet["detected_problems"]
+    )
+    clean_path = sheet["clean_csv_path"]
+    assert isinstance(clean_path, str)
+    clean_file = storage.resolve(clean_path)
+    assert clean_file.is_file()
+    assert clean_file.parent == storage.resolve(storage_path).parent
+
+    clean = pd.read_csv(clean_file)
+    expected_total = sum(row[3] for row in generate_expense_rows())
+    assert int(clean["Số tiền"].sum()) == expected_total
+    assert clean["Ngày"].astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
 
 
 def test_scanned_invoice_uses_ocr_engine_when_available(
