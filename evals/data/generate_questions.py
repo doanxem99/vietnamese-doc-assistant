@@ -74,6 +74,7 @@ def generate_questions() -> list[Question]:
     monthly_revenue: dict[int, int] = defaultdict(int)
     customer_revenue: dict[str, int] = defaultdict(int)
     customer_quarter_revenue: dict[tuple[str, int], int] = defaultdict(int)
+    customer_month_revenue: dict[tuple[str, int], int] = defaultdict(int)
     product_quantity: dict[str, int] = defaultdict(int)
     quarter_revenue: dict[int, int] = defaultdict(int)
     for order_date, customer_name, product_code, quantity, unit_price in sales_rows:
@@ -82,6 +83,7 @@ def generate_questions() -> list[Question]:
         monthly_revenue[order_date.month] += revenue
         customer_revenue[customer_name] += revenue
         customer_quarter_revenue[(customer_name, quarter)] += revenue
+        customer_month_revenue[(customer_name, order_date.month)] += revenue
         product_quantity[product_code] += quantity
         quarter_revenue[quarter] += revenue
 
@@ -279,9 +281,19 @@ def generate_questions() -> list[Question]:
     # 20 mixed questions: q031-q050.
     for customer in CUSTOMERS:
         for quarter in range(1, 5):
-            revenue = customer_quarter_revenue[(customer.name, quarter)]
-            percent = _discount_percent(customer, revenue)
-            discount_amount = int(round(revenue * percent / 100))
+            quarter_revenue_total = customer_quarter_revenue[(customer.name, quarter)]
+            month_parts: list[str] = []
+            discount_amount = 0
+            for month in range((quarter - 1) * 3 + 1, quarter * 3 + 1):
+                month_revenue = customer_month_revenue[(customer.name, month)]
+                percent = _discount_percent(customer, month_revenue)
+                month_discount = int(round(month_revenue * percent / 100))
+                discount_amount += month_discount
+                month_parts.append(
+                    f"tháng {month:02d}/2026: doanh thu {format_vnd(month_revenue)} đồng, "
+                    f"mức chiết khấu {format_percent(percent)}, "
+                    f"giảm giá {format_vnd(month_discount)} đồng"
+                )
             add(
                 "mixed",
                 "Áp dụng mức chiết khấu trong hợp đồng của khách hàng "
@@ -292,9 +304,10 @@ def generate_questions() -> list[Question]:
                 source_page=CONTRACT_PAGE_DISCOUNT,
                 reference_calculation=(
                     f"Doanh thu quý {quarter}/2026 của {customer.name} = "
-                    f"{format_vnd(revenue)} đồng; mức chiết khấu theo hợp đồng = "
-                    f"{format_percent(percent)}; tổng giảm giá = {format_vnd(revenue)} * "
-                    f"{format_percent(percent)} = {format_vnd(discount_amount)} đồng"
+                    f"{format_vnd(quarter_revenue_total)} đồng; hợp đồng áp dụng mức "
+                    "chiết khấu theo tổng doanh số thanh toán trong tháng: "
+                    f"{'; '.join(month_parts)}; tổng giảm giá = "
+                    f"{format_vnd(discount_amount)} đồng"
                 ),
             )
 
