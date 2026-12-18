@@ -308,6 +308,11 @@ class Agent:
                 return finish(answer_text, citations, artifacts, verifier, limit_reached=True)
             return limit_result(reason)
 
+        def with_budget(content: str) -> str:
+            remaining = max(0, self._max_tool_calls - tool_call_count)
+            note = f"[Còn {remaining}/{self._max_tool_calls} lượt gọi công cụ]"
+            return f"{content}\n{note}" if content else note
+
         while True:
             if self._clock() - started_at >= self._max_seconds:
                 return limit_fallback("Đã đạt giới hạn thời gian xử lý.")
@@ -422,7 +427,7 @@ class Agent:
                         ChatMessage(
                             role="tool",
                             tool_call_id=tool_call.id,
-                            content=verifier_retry_message(verifier.errors),
+                            content=with_budget(verifier_retry_message(verifier.errors)),
                         )
                     )
                     for skipped_call in tool_calls[tool_index + 1 :]:
@@ -430,7 +435,7 @@ class Agent:
                             ChatMessage(
                                 role="tool",
                                 tool_call_id=skipped_call.id,
-                                content=SKIPPED_TOOL_RESULT,
+                                content=with_budget(SKIPPED_TOOL_RESULT),
                             )
                         )
                     break
@@ -441,7 +446,7 @@ class Agent:
                             ChatMessage(
                                 role="tool",
                                 tool_call_id=skipped_call.id,
-                                content=SKIPPED_TOOL_RESULT,
+                                content=with_budget(SKIPPED_TOOL_RESULT),
                             )
                         )
                     return limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
@@ -495,6 +500,6 @@ class Agent:
                     ChatMessage(
                         role="tool",
                         tool_call_id=tool_call.id,
-                        content=output.content,
+                        content=with_budget(output.content),
                     )
                 )
