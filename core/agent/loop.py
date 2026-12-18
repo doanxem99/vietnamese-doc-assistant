@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.agent.prompts import SYSTEM_PROMPT, verifier_retry_message
+from core.agent.prompts import system_prompt_with_workspace, verifier_retry_message
 from core.agent.self_check import self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
 from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
@@ -89,6 +89,7 @@ class Agent:
         conn: psycopg.Connection[Any],
         workspace_id: UUID,
         conversation_id: UUID | None = None,
+        workspace_summary: str | None = None,
         max_tool_calls: int = MAX_TOOL_CALLS,
         max_seconds: float = MAX_SECONDS,
         clock: Callable[[], float] = time.monotonic,
@@ -98,6 +99,7 @@ class Agent:
         self._conn = conn
         self._workspace_id = workspace_id
         self._conversation_id = conversation_id
+        self._workspace_summary = workspace_summary
         self._max_tool_calls = max_tool_calls
         self._max_seconds = max_seconds
         self._clock = clock
@@ -127,7 +129,10 @@ class Agent:
         verifier_attempts = 0
         failed_python_streak = 0
         messages: list[ChatMessage] = [
-            ChatMessage(role="system", content=SYSTEM_PROMPT),
+            ChatMessage(
+                role="system",
+                content=system_prompt_with_workspace(self._workspace_summary),
+            ),
             ChatMessage(role="user", content=question),
         ]
 
