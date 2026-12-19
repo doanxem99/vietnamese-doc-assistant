@@ -16,6 +16,8 @@ type Props = {
   onUpload: (files: FileList) => Promise<void>;
   onRetry: (fileId: string) => Promise<void>;
   retryingId: string | null;
+  onClean: (fileId: string) => Promise<void>;
+  cleaningId: string | null;
   error: string | null;
 };
 
@@ -55,11 +57,24 @@ export function WorkspaceSidebar({
   onUpload,
   onRetry,
   retryingId,
+  onClean,
+  cleaningId,
   error,
 }: Props) {
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
+  const [dismissedCleaningIds, setDismissedCleaningIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const dismissCleaning = (fileId: string) => {
+    setDismissedCleaningIds((current) => {
+      const next = new Set(current);
+      next.add(fileId);
+      return next;
+    });
+  };
 
   const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -224,6 +239,58 @@ export function WorkspaceSidebar({
                         {retryingId === file.id ? "Đang thử lại..." : "Thử lại"}
                       </button>
                     </div>
+                  ) : null}
+                  {file.status === "ready" &&
+                  file.detected_problems.length > 0 &&
+                  !file.clean_applied &&
+                  !dismissedCleaningIds.has(file.id) ? (
+                    <div
+                      role="group"
+                      aria-label={`Đề xuất làm sạch dữ liệu cho ${file.original_name}`}
+                      className="mt-1.5 rounded-md border border-warn-ink/40 bg-warn-bg px-2 py-1.5 text-warn-ink"
+                    >
+                      <p className="text-[11px] font-semibold">
+                        Phát hiện lỗi định dạng
+                      </p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] leading-snug">
+                        {file.detected_problems.slice(0, 3).map((problem) => (
+                          <li key={problem}>{problem}</li>
+                        ))}
+                        {file.detected_problems.length > 3 ? (
+                          <li className="list-none">
+                            +{file.detected_problems.length - 3} lỗi khác
+                          </li>
+                        ) : null}
+                      </ul>
+                      <p className="mt-1 text-[11px] leading-snug">
+                        Làm sạch trên bản sao? Tệp gốc không bị thay đổi.
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          className="min-h-8 rounded-md bg-accent px-2 text-[11px] font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={cleaningId === file.id}
+                          aria-busy={cleaningId === file.id}
+                          onClick={() => void onClean(file.id)}
+                        >
+                          {cleaningId === file.id
+                            ? "Đang làm sạch..."
+                            : "Làm sạch bản sao"}
+                        </button>
+                        <button
+                          type="button"
+                          className="min-h-8 rounded-md border border-line bg-surface px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={cleaningId === file.id}
+                          onClick={() => dismissCleaning(file.id)}
+                        >
+                          Giữ nguyên
+                        </button>
+                      </div>
+                    </div>
+                  ) : file.status === "ready" && file.clean_applied ? (
+                    <p className="mt-1 text-[11px] text-muted">
+                      Đã làm sạch bản sao
+                    </p>
                   ) : null}
                 </li>
               ))}

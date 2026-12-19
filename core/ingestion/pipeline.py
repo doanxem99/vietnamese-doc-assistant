@@ -17,7 +17,7 @@ from core.ingestion.ocr import OcrEngine
 from core.ingestion.parsing import ParsedDocument, ParsedPage, parse_document
 from core.ingestion.profiling import profile_spreadsheet, profile_summary_chunks
 from core.llm import Embedder
-from core.models import ChunkInsert
+from core.models import ChunkInsert, FileRecord
 from core.queue import IngestionJob
 from core.repository import (
     get_file,
@@ -95,6 +95,55 @@ def _apply_ocr(
     return ParsedDocument(pages=pages)
 
 
+def _write_clean_csv(
+    *,
+    original_storage_path: Path,
+    storage: FileStorage,
+    sheet_name: str,
+    dataframe: pd.DataFrame,
+) -> str:
+    safe_sheet = sheet_name.replace("/", "_").replace("\\", "_").strip() or "sheet"
+    clean_relative = (
+        original_storage_path.parent / f"{original_storage_path.stem}_{safe_sheet}.csv"
+    ).as_posix()
+    target = storage.resolve(clean_relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    dataframe.to_csv(target, index=False, encoding="utf-8", date_format="%Y-%m-%d")
+    return clean_relative
+
+
+def apply_spreadsheet_cleaning(
+    conn: psycopg.Connection[Any],
+    *,
+    file_record: FileRecord,
+    storage: FileStorage,
+) -> dict[str, Any]:
+    if file_record.file_type not in {"xlsx", "csv"}:
+        raise ValueError("Tệp không phải bảng tính")
+    if file_record.status != "ready":
+        raise ValueError("Tệp chưa sẵn sàng để làm sạch")
+    path = storage.resolve(file_record.storage_path)
+    original_storage_path = Path(file_record.storage_path)
+
+    def write_clean_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
+        return _write_clean_csv(
+            original_storage_path=original_storage_path,
+            storage=storage,
+            sheet_name=sheet_name,
+            dataframe=dataframe,
+        )
+
+    profile = profile_spreadsheet(path, file_record.file_type, clean_writer=write_clean_csv)
+    profile_payload = profile.model_dump()
+    set_file_profile(
+        conn,
+        workspace_id=file_record.workspace_id,
+        file_id=file_record.id,
+        profile=profile_payload,
+    )
+    return profile_payload
+
+
 def process_ingestion_job(
     conn: psycopg.Connection[Any],
     *,
@@ -142,23 +191,7 @@ def process_ingestion_job(
         path = storage.resolve(file_record.storage_path)
         profile_payload: dict[str, Any] | None = None
         if file_record.file_type in {"xlsx", "csv"}:
-            original_storage_path = Path(file_record.storage_path)
-
-            def write_clean_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
-                safe_sheet = sheet_name.replace("/", "_").replace("\\", "_").strip() or "sheet"
-                clean_relative = (
-                    original_storage_path.parent / f"{original_storage_path.stem}_{safe_sheet}.csv"
-                ).as_posix()
-                target = storage.resolve(clean_relative)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                dataframe.to_csv(target, index=False, encoding="utf-8", date_format="%Y-%m-%d")
-                return clean_relative
-
-            profile = profile_spreadsheet(
-                path,
-                file_record.file_type,
-                clean_writer=write_clean_csv,
-            )
+            profile = profile_spreadsheet(path, file_record.file_type)
             chunk_inputs = profile_summary_chunks(profile)
             profile_payload = profile.model_dump()
         elif file_record.file_type in {"pdf", "docx"}:

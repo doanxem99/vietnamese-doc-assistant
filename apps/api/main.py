@@ -6,6 +6,7 @@ from typing import Any
 
 import psycopg
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
@@ -40,6 +41,12 @@ def create_app(
     application = FastAPI(
         title="Vietnamese Document Assistant API",
         lifespan=lifespan,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
     )
     application.state.settings = resolved_settings
     application.state.storage = FileStorage(resolved_settings.upload_dir)

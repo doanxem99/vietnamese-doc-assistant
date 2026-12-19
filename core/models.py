@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 FileStatus = Literal["queued", "processing", "ready", "failed"]
 
@@ -42,3 +42,40 @@ class FileRecord(BaseModel):
     profile: dict[str, Any] | None = Field(default=None, exclude=True)
     created_at: datetime
     updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def detected_problems(self) -> list[str]:
+        if not isinstance(self.profile, dict):
+            return []
+        raw_sheets = self.profile.get("sheets")
+        if not isinstance(raw_sheets, list):
+            return []
+        problems: list[str] = []
+        for raw_sheet in raw_sheets:
+            if not isinstance(raw_sheet, dict):
+                continue
+            raw_problems = raw_sheet.get("detected_problems", [])
+            if not isinstance(raw_problems, list):
+                continue
+            for raw_problem in raw_problems:
+                problem = str(raw_problem)
+                if problem not in problems:
+                    problems.append(problem)
+        return problems
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def clean_applied(self) -> bool:
+        if not isinstance(self.profile, dict):
+            return False
+        raw_sheets = self.profile.get("sheets")
+        if not isinstance(raw_sheets, list) or not raw_sheets:
+            return False
+        for raw_sheet in raw_sheets:
+            if not isinstance(raw_sheet, dict):
+                return False
+            clean_path = raw_sheet.get("clean_csv_path")
+            if not isinstance(clean_path, str) or not clean_path:
+                return False
+        return True

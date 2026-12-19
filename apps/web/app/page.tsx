@@ -7,6 +7,7 @@ import { CitationPanel } from "@/components/CitationPanel";
 import { WorkspaceSidebar } from "@/components/WorkspaceSidebar";
 import {
   askQuestionStream,
+  cleanFile,
   createWorkspace,
   listFiles,
   listWorkspaces,
@@ -35,6 +36,7 @@ export default function HomePage() {
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [cleaningId, setCleaningId] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -197,6 +199,24 @@ export default function HomePage() {
     }
   };
 
+  const handleClean = async (fileId: string) => {
+    if (!selectedWorkspaceId) {
+      return;
+    }
+    setCleaningId(fileId);
+    setSidebarError(null);
+    try {
+      await cleanFile(selectedWorkspaceId, fileId);
+      await refreshFiles(selectedWorkspaceId);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error ? error.message : "Không làm sạch được tệp.",
+      );
+    } finally {
+      setCleaningId(null);
+    }
+  };
+
   const updateAssistant = (
     assistantId: string,
     update: (message: ChatMessage) => ChatMessage,
@@ -323,6 +343,8 @@ export default function HomePage() {
           onUpload={handleUpload}
           onRetry={handleRetry}
           retryingId={retryingId}
+          onClean={handleClean}
+          cleaningId={cleaningId}
           error={sidebarError}
         />
         <ChatPanel
