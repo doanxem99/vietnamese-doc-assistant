@@ -1,8 +1,9 @@
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
-from core.ingestion.profiling import profile_spreadsheet, profile_summary_chunks
+from core.ingestion.profiling import CleanWriter, profile_spreadsheet, profile_summary_chunks
 from evals.data.generate_spreadsheets import generate_spreadsheets
 
 
@@ -44,6 +45,70 @@ def test_profile_expenses_detects_mixed_date_and_amount_formats(spreadsheets_dir
     assert "Cột Ngày có 3 định dạng ngày: dd/mm/yyyy, yyyy-mm-dd, dd-mm-yyyy" in problems
     assert "Cột Số tiền là văn bản có dấu chấm phân cách hàng nghìn và hậu tố đ" in problems
     assert expenses.sheets[0].clean_csv_path is None
+
+
+def _clean_writer(target: Path) -> CleanWriter:
+    def write(sheet_name: str, dataframe: pd.DataFrame) -> str:
+        del sheet_name
+        dataframe.to_csv(target, index=False)
+        return str(target)
+
+    return write
+
+
+def test_clean_copy_preserves_decimal_values(tmp_path: Path) -> None:
+    source = tmp_path / "decimals.csv"
+    source.write_text('Mã,Giá trị\nA,"12,5"\nB,"1.200,75"\n', encoding="utf-8")
+    clean_file = tmp_path / "clean_decimals.csv"
+
+    profile = profile_spreadsheet(source, "csv", clean_writer=_clean_writer(clean_file))
+
+    assert profile.sheets[0].clean_csv_path == str(clean_file)
+    clean = pd.read_csv(clean_file)
+    assert pd.api.types.is_numeric_dtype(clean["Giá trị"])
+    assert clean["Giá trị"].tolist() == [12.5, 1200.75]
+
+
+def test_clean_copy_empties_unreadable_numeric_cells(tmp_path: Path) -> None:
+    source = tmp_path / "unreadable_numbers.csv"
+    rows = ["Mã,Số tiền"]
+    rows.extend(f"R{index},{index * 1000}" for index in range(96))
+    rows.extend(
+        [
+            "R96,N/A",
+            "R97,chưa rõ",
+            "R98,???",
+            "R99,không rõ",
+        ]
+    )
+    source.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    clean_file = tmp_path / "clean_numbers.csv"
+
+    profile = profile_spreadsheet(source, "csv", clean_writer=_clean_writer(clean_file))
+
+    problems = profile.sheets[0].detected_problems
+    assert "Cột Số tiền có 4 ô không đọc được: 'N/A', 'chưa rõ', '???'" in problems
+    clean = pd.read_csv(clean_file)
+    assert pd.api.types.is_numeric_dtype(clean["Số tiền"])
+    assert int(clean["Số tiền"].isna().sum()) == 4
+    assert clean["Số tiền"].sum() == sum(index * 1000 for index in range(96))
+
+
+def test_clean_copy_empties_unreadable_date_cells(tmp_path: Path) -> None:
+    source = tmp_path / "unreadable_dates.csv"
+    rows = ["Ngày,Giá trị"]
+    rows.extend(f"{index + 1:02d}/01/2026,{index}" for index in range(24))
+    rows.append("chưa rõ,24")
+    source.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    clean_file = tmp_path / "clean_dates.csv"
+
+    profile = profile_spreadsheet(source, "csv", clean_writer=_clean_writer(clean_file))
+
+    problems = profile.sheets[0].detected_problems
+    assert "Cột Ngày có 1 ô không đọc được: 'chưa rõ'" in problems
+    clean = pd.read_csv(clean_file)
+    assert int(clean["Ngày"].isna().sum()) == 1
+    assert clean["Ngày"].dropna().str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
 
 
 def test_profile_summary_chunks_are_searchable_and_page_less(spreadsheets_dir: Path) -> None:

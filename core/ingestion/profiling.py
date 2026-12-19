@@ -58,6 +58,17 @@ def _date_format_label(text: str) -> str | None:
     return None
 
 
+def _unreadable_problem(column: str, unreadable: list[str]) -> str:
+    examples: list[str] = []
+    for value in unreadable:
+        if value not in examples:
+            examples.append(value)
+        if len(examples) == 3:
+            break
+    rendered = ", ".join(repr(value) for value in examples)
+    return f"Cột {column} có {len(unreadable)} ô không đọc được: {rendered}"
+
+
 def _clean_column(column: str, series: pd.Series) -> tuple[pd.Series, list[str]]:
     if pd.api.types.is_numeric_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
         return series, []
@@ -73,10 +84,12 @@ def _clean_column(column: str, series: pd.Series) -> tuple[pd.Series, list[str]]
 
     parsed_dates: list[tuple[int, date]] = []
     date_formats: set[str] = set()
+    unreadable_dates: list[str] = []
     for index, text in text_items:
         try:
             parsed_date = parse_vietnamese_date(text)
         except ValueError:
+            unreadable_dates.append(text)
             continue
         label = _date_format_label(text)
         if label is not None:
@@ -93,22 +106,27 @@ def _clean_column(column: str, series: pd.Series) -> tuple[pd.Series, list[str]]
             problem = f"Cột {column} là văn bản ngày định dạng {ordered_formats[0]}"
         else:
             problem = f"Cột {column} là văn bản ngày"
-        clean_values = list(values)
+        problems = [problem]
+        if unreadable_dates:
+            problems.append(_unreadable_problem(column, unreadable_dates))
+        clean_values: list[Any] = [None] * len(values)
         for index, parsed_date in parsed_dates:
             clean_values[index] = parsed_date.isoformat()
-        return pd.Series(clean_values, index=series.index, name=series.name), [problem]
+        return pd.Series(clean_values, index=series.index, name=series.name), problems
 
     parsed_numbers: list[tuple[int, int | float]] = []
     has_dot_thousands = False
     has_currency_suffix = False
     has_plain_integer = False
     zero_padded = False
+    unreadable_numbers: list[str] = []
     for index, text in text_items:
         if re.fullmatch(r"0\d+", text):
             zero_padded = True
         try:
             parsed_number = normalize_vietnamese_number(text)
         except ValueError:
+            unreadable_numbers.append(text)
             continue
         parsed_numbers.append((index, parsed_number))
         if _DOT_THOUSANDS_RE.search(text):
@@ -128,10 +146,13 @@ def _clean_column(column: str, series: pd.Series) -> tuple[pd.Series, list[str]]
             problem = f"Cột {column} là văn bản số nguyên"
         else:
             problem = f"Cột {column} là văn bản số"
-        clean_values = list(values)
+        problems = [problem]
+        if unreadable_numbers:
+            problems.append(_unreadable_problem(column, unreadable_numbers))
+        clean_values = [None] * len(values)
         for index, parsed_number in parsed_numbers:
-            clean_values[index] = int(round(parsed_number))
-        return pd.Series(clean_values, index=series.index, name=series.name), [problem]
+            clean_values[index] = parsed_number
+        return pd.Series(clean_values, index=series.index, name=series.name), problems
 
     return series, []
 
@@ -184,7 +205,7 @@ def _read_excel_sheet(path: Path, sheet_name: str) -> pd.DataFrame:
 
 def _read_csv(path: Path) -> pd.DataFrame:
     raw = pd.read_csv(path, header=None)
-    return pd.read_csv(path, header=_detect_header_row(raw))
+    return pd.read_csv(path, header=_detect_header_row(raw), keep_default_na=False)
 
 
 def profile_spreadsheet(
