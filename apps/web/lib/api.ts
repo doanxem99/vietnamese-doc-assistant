@@ -14,6 +14,8 @@ export type FileRecord = {
   size_bytes: number;
   status: FileStatus;
   error_message: string | null;
+  detected_problems: string[];
+  clean_applied: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -140,6 +142,16 @@ export async function retryFile(
 ): Promise<FileRecord> {
   return requestJson<FileRecord>(
     `/workspaces/${workspaceId}/files/${fileId}/retry`,
+    { method: "POST" },
+  );
+}
+
+export async function cleanFile(
+  workspaceId: string,
+  fileId: string,
+): Promise<FileRecord> {
+  return requestJson<FileRecord>(
+    `/workspaces/${workspaceId}/files/${fileId}/clean`,
     { method: "POST" },
   );
 }

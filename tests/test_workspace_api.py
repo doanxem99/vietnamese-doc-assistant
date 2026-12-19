@@ -4,15 +4,19 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
+import pandas as pd
 import psycopg
 import redis
 from fastapi.testclient import TestClient
 
 from apps.api.config import Settings
 from apps.api.main import create_app
+from core.ingestion.profiling import profile_spreadsheet
 from core.queue import INGESTION_QUEUE_KEY
-from core.repository import set_file_status
+from core.repository import create_file, set_file_profile, set_file_status
+from core.storage import FileStorage
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -164,6 +168,134 @@ def test_workspace_isolation_hides_files_and_blocks_retry(
     assert (
         api_client.post(f"/workspaces/{workspace_b}/files/{file_a['id']}/retry").status_code == 404
     )
+
+
+def seed_messy_csv(
+    *,
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    workspace_id: str,
+) -> tuple[str, bytes, Path]:
+    storage = FileStorage(upload_dir)
+    workspace_uuid = UUID(workspace_id)
+    file_id = uuid4()
+    content = (
+        'Ngày,Số tiền\n02/01/2026,"1.200.000 đ"\n2026-01-03,500000\n03/01/2026,"2.300.000"\n'
+    ).encode()
+    storage_path = storage.save(
+        workspace_id=workspace_uuid,
+        file_id=file_id,
+        extension=".csv",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace_uuid,
+        original_name="expenses.csv",
+        file_type="csv",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    profile = profile_spreadsheet(storage.resolve(storage_path), "csv").model_dump()
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace_uuid,
+        file_id=record.id,
+        profile=profile,
+    )
+    set_file_status(
+        db_conn,
+        workspace_id=workspace_uuid,
+        file_id=record.id,
+        status="ready",
+    )
+    db_conn.commit()
+    return str(record.id), content, storage.resolve(storage_path)
+
+
+def test_file_api_exposes_detected_problems_before_cleaning(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_id = create_workspace(api_client, "Messy spreadsheet")
+    file_id, _, _ = seed_messy_csv(
+        db_conn=db_conn,
+        upload_dir=upload_dir,
+        workspace_id=workspace_id,
+    )
+
+    response = api_client.get(f"/workspaces/{workspace_id}/files")
+
+    assert response.status_code == 200
+    files = response.json()
+    assert len(files) == 1
+    assert files[0]["id"] == file_id
+    assert files[0]["detected_problems"]
+    assert any("Ngày" in problem for problem in files[0]["detected_problems"])
+    assert any("Số tiền" in problem for problem in files[0]["detected_problems"])
+    assert files[0]["clean_applied"] is False
+
+
+def test_confirm_cleaning_endpoint_writes_clean_copy_and_preserves_original(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_id = create_workspace(api_client, "Confirm cleaning")
+    file_id, original_content, original_path = seed_messy_csv(
+        db_conn=db_conn,
+        upload_dir=upload_dir,
+        workspace_id=workspace_id,
+    )
+
+    response = api_client.post(f"/workspaces/{workspace_id}/files/{file_id}/clean")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["clean_applied"] is True
+    assert data["detected_problems"]
+    assert original_path.read_bytes() == original_content
+    row = db_conn.execute(
+        "SELECT profile FROM files WHERE id = %s",
+        (file_id,),
+    ).fetchone()
+    assert row is not None
+    profile = row["profile"]
+    if isinstance(profile, str):
+        profile = json.loads(profile)
+    clean_path = profile["sheets"][0]["clean_csv_path"]
+    assert isinstance(clean_path, str)
+    clean_file = FileStorage(upload_dir).resolve(clean_path)
+    assert clean_file.is_file()
+    assert clean_file.parent == original_path.parent
+    clean = pd.read_csv(clean_file)
+    assert int(clean["Số tiền"].sum()) == 4_000_000
+    assert clean["Ngày"].astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
+
+
+def test_confirm_cleaning_rejects_missing_or_invalid_files(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_a = create_workspace(api_client, "Cleaning A")
+    workspace_b = create_workspace(api_client, "Cleaning B")
+    file_id, _, _ = seed_messy_csv(
+        db_conn=db_conn,
+        upload_dir=upload_dir,
+        workspace_id=workspace_a,
+    )
+
+    missing = api_client.post(f"/workspaces/{workspace_a}/files/{uuid4()}/clean")
+    cross_workspace = api_client.post(f"/workspaces/{workspace_b}/files/{file_id}/clean")
+    queued_pdf = upload_pdf(api_client, workspace_a)
+    not_spreadsheet = api_client.post(f"/workspaces/{workspace_a}/files/{queued_pdf['id']}/clean")
+
+    assert missing.status_code == 404
+    assert cross_workspace.status_code == 404
+    assert not_spreadsheet.status_code == 409
 
 
 def test_failed_file_can_be_retried_and_requeued(

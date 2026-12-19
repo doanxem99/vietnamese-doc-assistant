@@ -307,7 +307,7 @@ def test_spreadsheet_ingestion_stores_profile_and_summary_chunks(
     queue.close()
 
 
-def test_csv_ingestion_writes_clean_copy_and_reports_problems(
+def test_csv_ingestion_reports_problems_without_cleaning(
     db_conn: psycopg.Connection[dict[str, Any]],
     upload_dir: Path,
     sample_files: Path,
@@ -353,11 +353,62 @@ def test_csv_ingestion_writes_clean_copy_and_reports_problems(
     assert any(
         "Số tiền" in problem and "dấu chấm" in problem for problem in sheet["detected_problems"]
     )
-    clean_path = sheet["clean_csv_path"]
+    assert sheet["clean_csv_path"] is None
+    original_path = storage.resolve(storage_path)
+    assert original_path.read_bytes() == content
+    assert sorted(path.name for path in original_path.parent.iterdir()) == [original_path.name]
+
+
+def test_apply_spreadsheet_cleaning_writes_copy_without_modifying_original(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    sample_files: Path,
+) -> None:
+    from core.ingestion.pipeline import apply_spreadsheet_cleaning
+
+    workspace = create_workspace(db_conn, "Confirmed clean workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "expenses_2026.csv").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".csv",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="expenses_2026.csv",
+        file_type="csv",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+    )
+    assert outcome.status == "ready"
+    assert record.profile is None
+    ingested = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert ingested is not None
+
+    applied = apply_spreadsheet_cleaning(db_conn, file_record=ingested, storage=storage)
+    db_conn.commit()
+
+    assert applied["sheets"][0]["detected_problems"]
+    clean_path = applied["sheets"][0]["clean_csv_path"]
     assert isinstance(clean_path, str)
+    original_path = storage.resolve(storage_path)
+    assert original_path.read_bytes() == content
     clean_file = storage.resolve(clean_path)
     assert clean_file.is_file()
-    assert clean_file.parent == storage.resolve(storage_path).parent
+    assert clean_file.parent == original_path.parent
 
     clean = pd.read_csv(clean_file)
     expected_total = sum(row[3] for row in generate_expense_rows())

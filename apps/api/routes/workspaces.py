@@ -26,6 +26,7 @@ from apps.api.dependencies import (
 from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import WorkspaceToolkit
+from core.ingestion.pipeline import apply_spreadsheet_cleaning
 from core.models import FileRecord, Workspace
 from core.queue import JobQueue
 from core.repository import (
@@ -261,6 +262,33 @@ def get_file_endpoint(
     if record is None:
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
     return record
+
+
+@router.post("/{workspace_id}/files/{file_id}/clean", response_model=FileRecord)
+def clean_file_endpoint(
+    workspace_id: UUID,
+    file_id: UUID,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    storage: Annotated[FileStorage, Depends(get_storage)],
+) -> FileRecord:
+    record = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    if record.status != "ready" or record.file_type not in {"xlsx", "csv"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Chỉ có thể làm sạch tệp bảng tính đã sẵn sàng",
+        )
+    try:
+        apply_spreadsheet_cleaning(db, file_record=record, storage=storage)
+    except (ValueError, OSError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Không thể làm sạch tệp") from exc
+    db.commit()
+    updated = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    return updated
 
 
 @router.post("/{workspace_id}/files/{file_id}/retry", response_model=FileRecord)
