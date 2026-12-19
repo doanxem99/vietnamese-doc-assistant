@@ -95,3 +95,50 @@ Total cost: 0.0
 - OCR was available through the worker container (`tesseract-ocr` and `tesseract-ocr-vie`); all 5 invoices were ingested with `needs_ocr = false` and embedded chunks.
 - Missed targets: none. The optional round 2 task 3 citation-pruning change was skipped because citation correctness on dev was 100.0%, at or above the 80.0% target.
 - The dev split was also used for tuning, so these numbers are optimistic. Phase 1 acceptance uses the held-back test split.
+
+## Phase 1 fix round 2 test evaluation (2026-12-19)
+
+- Date: 2026-12-19
+- Commit: `304908f` (on `main`; code unchanged from task 4 dev commit `20dc06b`, after docs update)
+- Provider: `opencode-go`
+- Split: `test`
+- Questions: 15
+- Runs per question: 3
+
+| Metric | Result | Phase 1 target | Status |
+|---|---:|---:|---|
+| Accuracy | 100.0% | 70.0% | PASS |
+| Citation correctness | 100.0% | 80.0% | PASS |
+| Refusal accuracy | 100.0% | 80.0% | PASS |
+| Stability | 100.0% | 60.0% | PASS |
+| Cost | 16014.5 tokens/question | Record only | RECORDED |
+| Latency | 14.19s | Under 30s | PASS |
+
+Total tokens: 720654
+Total cost: 0.0
+
+Missed targets: none.
+
+### Before and after
+
+| Metric | Phase 1 (test, `745cb4e`) | Fix 1 (dev, `62f8f0e`) | Round 2 final (test, `304908f`) | Target |
+|---|---:|---:|---:|---:|
+| Accuracy | 48.9% | 86.7% | 100.0% | 70% |
+| Citation correctness | 42.9% | 76.8% | 100.0% | 80% |
+| Refusal accuracy | 100.0% | 100.0% | 100.0% | 80% |
+| Stability | 40.0% | 82.2% | 100.0% | 60% |
+| Tokens per question | 42,446.9 | 20,579.7 | 16,014.5 | record only |
+| Median latency | 34.15s | 15.11s | 14.19s | under 30s |
+
+The phase 1 and round 2 final columns use the same held-back test split; the
+two dev columns came from a split used for tuning and were recorded in
+`docs/results_fix_1.md` and the round 2 dev section above.
+
+The expected answers for the mixed discount questions were corrected between
+the phase 1 and round 2 runs: the contract applies discount tiers to each
+month's revenue and rounds each monthly discount before summing, instead of
+applying one tier to the quarterly total. The before-and-after numbers were
+therefore graded against different ground truth for `q031` and `q035` (for
+example, `q031` changed from 72.549.180 đồng to 57.566.130 đồng and `q035`
+from 78.921.000 đồng to 55.244.700 đồng; `q039` stayed 66.138.080 đồng). Every
+number in this section matches that run's `report.json`.

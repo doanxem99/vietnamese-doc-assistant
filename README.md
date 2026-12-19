@@ -38,18 +38,18 @@ All sample data is synthetic.
 
 ## Results
 
-Real phase 1 evaluation on the held-back 15-question test split (3 runs per question, commit `745cb4e`, 2026-12-17):
+Real phase 1 evaluation on the held-back 15-question test split (3 runs per question, commit `304908f`, 2026-12-19):
 
 | Metric | Result | Phase 1 target | Status |
 |---|---:|---:|---|
-| Accuracy | 48.9% | 70.0% | Missed |
-| Citation correctness | 42.9% | 80.0% | Missed |
+| Accuracy | 100.0% | 70.0% | Met |
+| Citation correctness | 100.0% | 80.0% | Met |
 | Refusal accuracy | 100.0% | 80.0% | Met |
-| Stability | 40.0% | 60.0% | Missed |
-| Cost | 42,446.9 tokens/question | Record only | Recorded |
-| Latency | 34.15s median | Under 30s | Missed |
+| Stability | 100.0% | 60.0% | Met |
+| Cost | 16,014.5 tokens/question | Record only | Recorded |
+| Latency | 14.19s median | Under 30s | Met |
 
-See `docs/results.md` for actual numbers, causes, and known limitations. Numbers are not invented; phase 2 addresses the missed targets.
+See `docs/results.md` for actual numbers, the phase 1 baseline, causes, and known limitations. Numbers are not invented; all values come from the recorded evaluation run.
 
 ## Architecture
 
