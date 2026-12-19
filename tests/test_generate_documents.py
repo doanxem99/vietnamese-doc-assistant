@@ -123,6 +123,9 @@ def test_invoices_are_image_only_pdfs(generated_dir: Path) -> None:
             assert len(images) == 1
             assert images[0][2] > 100
             assert images[0][3] > 100
+        raw_pdf = path.read_bytes()
+        assert b"/Im0 " in raw_pdf
+        assert b"fzImg-" not in raw_pdf
 
 
 def test_generation_is_byte_reproducible(tmp_path: Path) -> None:

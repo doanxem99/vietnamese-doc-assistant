@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -602,6 +603,30 @@ def _draw_invoice_page(page: pymupdf.Page, invoice: Invoice) -> None:
     )
 
 
+def _normalize_scanned_image_resources(
+    document: pymupdf.Document,
+    page: pymupdf.Page,
+) -> None:
+    resources_type, resources_value = document.xref_get_key(page.xref, "Resources")
+    if resources_type != "xref":
+        return
+    resources_xref = int(resources_value.split()[0])
+    xobject_type, xobject_value = document.xref_get_key(resources_xref, "XObject")
+    if xobject_type != "dict":
+        return
+    entries = re.findall(r"(/[^\s<>\[\]()]+)\s+(\d+\s+\d+\s+R)", xobject_value)
+    if len(entries) != 1:
+        return
+    old_name, image_target = entries[0]
+    # PyMuPDF 2.3 randomizes image XObject names; normalize the name and use site.
+    document.xref_set_key(resources_xref, "XObject", f"<</Im0 {image_target}>>")
+    for content_xref in page.get_contents():
+        stream = document.xref_stream(content_xref)
+        updated = stream.replace(old_name.encode(), b"/Im0")
+        if updated != stream:
+            document.update_stream(content_xref, updated)
+
+
 def _generate_scanned_invoice(invoice: Invoice, output_dir: Path) -> Path:
     source = pymupdf.open()
     source_page = source.new_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
@@ -613,6 +638,7 @@ def _generate_scanned_invoice(invoice: Invoice, output_dir: Path) -> Path:
     scanned = pymupdf.open()
     scanned_page = scanned.new_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
     scanned_page.insert_image(scanned_page.rect, stream=image_bytes)
+    _normalize_scanned_image_resources(scanned, scanned_page)
     path = output_dir / f"invoice_{invoice.number}.pdf"
     _save_pdf(scanned, path)
     return path
