@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 FileStatus = Literal["queued", "processing", "ready", "failed"]
+FeedbackRating = Literal[-1, 1]
 
 
 class Workspace(BaseModel):
@@ -79,3 +80,14 @@ class FileRecord(BaseModel):
             if not isinstance(clean_path, str) or not clean_path:
                 return False
         return True
+
+
+class FeedbackRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    workspace_id: UUID
+    run_id: UUID
+    rating: FeedbackRating
+    note: str | None = None
+    created_at: datetime

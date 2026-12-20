@@ -2,12 +2,15 @@
 
 import { apiUrl, type ArtifactRef, type Citation } from "@/lib/api";
 
+import { AnswerFeedback } from "./AnswerFeedback";
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
   citations: Citation[];
   artifacts: ArtifactRef[];
+  runId?: string;
   pending?: boolean;
   error?: string | null;
   refusal?: boolean;
@@ -24,6 +27,7 @@ type Props = {
   asking: boolean;
   onCitationSelect: (citation: Citation) => void;
   selectedCitationId: string | null;
+  onFeedback: (runId: string, rating: 1 | -1, note: string) => Promise<void>;
 };
 
 function AnswerText({
@@ -165,6 +169,7 @@ export function ChatPanel({
   asking,
   onCitationSelect,
   selectedCitationId,
+  onFeedback,
 }: Props) {
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -274,6 +279,12 @@ export function ChatPanel({
                       >
                         {message.error}
                       </p>
+                    ) : null}
+                    {message.runId && !message.pending ? (
+                      <AnswerFeedback
+                        runId={message.runId}
+                        onFeedback={onFeedback}
+                      />
                     ) : null}
                   </>
                 )}

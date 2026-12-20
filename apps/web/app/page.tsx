@@ -12,6 +12,7 @@ import {
   listFiles,
   listWorkspaces,
   retryFile,
+  submitFeedback,
   uploadFile,
   type Citation,
   type FileRecord,
@@ -217,6 +218,17 @@ export default function HomePage() {
     }
   };
 
+  const handleFeedback = async (
+    runId: string,
+    rating: 1 | -1,
+    note: string,
+  ) => {
+    if (!selectedWorkspaceId) {
+      throw new Error("Chưa chọn không gian làm việc.");
+    }
+    await submitFeedback(selectedWorkspaceId, runId, rating, note);
+  };
+
   const updateAssistant = (
     assistantId: string,
     update: (message: ChatMessage) => ChatMessage,
@@ -278,6 +290,7 @@ export default function HomePage() {
           updateAssistant(assistantId, (message) => ({
             ...message,
             content: payload.answer || message.content,
+            runId: payload.run_id,
             pending: false,
             refusal: payload.refusal,
             verifierPassed: payload.verifier_passed,
@@ -357,6 +370,7 @@ export default function HomePage() {
           asking={asking}
           onCitationSelect={handleCitationSelect}
           selectedCitationId={selectedCitation?.chunk_id ?? null}
+          onFeedback={handleFeedback}
         />
         <CitationPanel
           citation={selectedCitation}

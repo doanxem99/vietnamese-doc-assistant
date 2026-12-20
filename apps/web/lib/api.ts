@@ -45,6 +45,15 @@ export type ArtifactRef = {
   files?: ArtifactFile[];
 };
 
+export type FeedbackRecord = {
+  id: string;
+  workspace_id: string;
+  run_id: string;
+  rating: 1 | -1;
+  note: string | null;
+  created_at: string;
+};
+
 export function apiUrl(path: string): string {
   return path.startsWith("http") ? path : `${API_BASE}${path}`;
 }
@@ -153,6 +162,22 @@ export async function cleanFile(
   return requestJson<FileRecord>(
     `/workspaces/${workspaceId}/files/${fileId}/clean`,
     { method: "POST" },
+  );
+}
+
+export async function submitFeedback(
+  workspaceId: string,
+  runId: string,
+  rating: 1 | -1,
+  note: string,
+): Promise<FeedbackRecord> {
+  const trimmed = note.trim();
+  return requestJson<FeedbackRecord>(
+    `/workspaces/${workspaceId}/runs/${runId}/feedback`,
+    {
+      method: "POST",
+      body: JSON.stringify({ rating, note: trimmed || null }),
+    },
   );
 }
 

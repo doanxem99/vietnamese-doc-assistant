@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 
-from core.models import ChunkInsert, FileRecord, FileStatus, Workspace
+from core.models import ChunkInsert, FeedbackRecord, FileRecord, FileStatus, Workspace
 
 FILE_COLUMNS = (
     "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
@@ -238,6 +238,47 @@ def append_agent_trace(
             json.dumps(payload, ensure_ascii=False, default=str),
         ),
     )
+
+
+def get_run_log(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    run_id: UUID | str,
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT id, workspace_id, question, final_answer, created_at "
+        "FROM run_logs WHERE id = %s AND workspace_id = %s",
+        (_as_uuid(run_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def upsert_feedback(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    run_id: UUID | str,
+    rating: int,
+    note: str | None,
+) -> FeedbackRecord:
+    row = conn.execute(
+        "INSERT INTO feedback (id, workspace_id, run_id, rating, note) "
+        "VALUES (%s, %s, %s, %s, %s) "
+        "ON CONFLICT (run_id) DO UPDATE SET "
+        "rating = EXCLUDED.rating, note = EXCLUDED.note, created_at = now() "
+        "RETURNING id, workspace_id, run_id, rating, note, created_at",
+        (
+            uuid4(),
+            _as_uuid(workspace_id),
+            _as_uuid(run_id),
+            rating,
+            note,
+        ),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Feedback upsert returned no row")
+    return FeedbackRecord.model_validate(row)
 
 
 def finish_run_log(

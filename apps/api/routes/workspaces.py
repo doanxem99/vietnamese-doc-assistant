@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -27,16 +27,18 @@ from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import WorkspaceToolkit
 from core.ingestion.pipeline import apply_spreadsheet_cleaning
-from core.models import FileRecord, Workspace
+from core.models import FeedbackRecord, FileRecord, Workspace
 from core.queue import JobQueue
 from core.repository import (
     create_file,
     get_file,
+    get_run_log,
     get_workspace,
     list_files,
     list_workspaces,
     reset_failed_file_for_retry,
     set_file_status,
+    upsert_feedback,
 )
 from core.repository import create_workspace as insert_workspace
 from core.retrieval.hybrid import get_chunk
@@ -77,6 +79,19 @@ class AskRequest(BaseModel):
         if not stripped:
             raise ValueError("Câu hỏi không được để trống")
         return stripped
+
+
+class FeedbackRequest(BaseModel):
+    rating: Literal[-1, 1]
+    note: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("note")
+    @classmethod
+    def strip_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 def _sse(event_name: str, data: dict[str, Any]) -> str:
@@ -327,6 +342,28 @@ def retry_file_endpoint(
         raise HTTPException(status_code=503, detail=QUEUE_ERROR) from exc
 
     return updated
+
+
+@router.post("/{workspace_id}/runs/{run_id}/feedback", response_model=FeedbackRecord)
+def submit_feedback_endpoint(
+    workspace_id: UUID,
+    run_id: UUID,
+    payload: FeedbackRequest,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> FeedbackRecord:
+    if get_workspace(db, workspace_id) is None:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    if get_run_log(db, workspace_id=workspace_id, run_id=run_id) is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy câu trả lời")
+    record = upsert_feedback(
+        db,
+        workspace_id=workspace_id,
+        run_id=run_id,
+        rating=payload.rating,
+        note=payload.note,
+    )
+    db.commit()
+    return record
 
 
 @router.post("/{workspace_id}/questions")
