@@ -10,7 +10,7 @@
 
 **Spec:** GitHub issue #21 and `PROJECT_BRIEF.md`.
 
-**Plan path:** this document (awaiting owner approval).
+**Plan path:** this document (approved by owner).
 
 ## Global Constraints
 
@@ -96,18 +96,25 @@
 
 ## Implementation Notes and Verification (Tasks 1-3)
 
-- `SYSTEM_PROMPT` shortened from 1917 to 1399 characters while keeping citation, artifact, refusal, prompt-injection, one-chunk, workflow, and 12-call rules.
+- `SYSTEM_PROMPT` shortened from 1917 to 1396 characters while keeping citation, artifact, refusal, prompt-injection, one-chunk, workflow, and 12-call rules. Refusal rule now forbids extra words or punctuation, and the workflow says to refuse after 2 fruitless searches.
 - Truncation limits: `MAX_PASSAGE_CHARS = 1000`, `MAX_STDOUT_CHARS = 1200`, `MAX_DATAFRAME_ROWS = 10`; API citation text uses `MAX_PASSAGE_CHARS`.
 - Workspace summary cache: bounded at 64 entries, keyed by `(workspace_id, fingerprint)`; fingerprint includes file count, latest `files.updated_at`, and max chunk page; `clear_workspace_summary_cache()` exposed for tests.
 - `tests/test_prompts.py` covers prompt compactness/rules and cache hits, workspace isolation, and profile invalidation.
 - Local checks (Tasks 1-3): ruff check/format pass; mypy pass; pytest **150 passed, 1 skipped**; fake-provider smoke eval answers 100%; web lint/typecheck/format/build pass; compose config pass.
-- Task 4 real dev measurement is pending owner approval after this code merges to `main`.
+- First real dev measurement on `3d012c5`: 18,942.8 tokens/question, accuracy 96.3%, citation 98.7%, refusal 91.7%, stability 88.9%, latency 14.95s. Unanswerable questions looped through up to 10 tool calls and two answers added trailing punctuation.
+
+## Follow-up Fix After First Dev Measurement
+
+- Added `MAX_SEARCH_CALLS = 2` in `core/agent/loop.py`; once reached, `search_documents` is removed from the next LLM tool list and any extra search call returns `SEARCH_LIMIT_NOTE` without executing. `run_python` stays available for mixed questions.
+- Added tests for the search cap and mixed-question `run_python` availability; full local suite **152 passed, 1 skipped**; ruff, format, mypy, fake smoke eval, compose config pass.
+- Task 4 real dev measurement is pending owner approval after this follow-up merges to `main`.
 
 ## Accepted Risks and Shortcuts
 
 - `shortcut: workspace summary cache is per process (API/eval worker each have one); cross-process changes are detected by fingerprint query, so stale entries only persist if file count, latest updated_at, and max page are unchanged.`
 - `shortcut: cache max 64 workspace entries with simple clear-oldest eviction; fine for current single-tenant local workload.`
 - `shortcut: token measurement uses dev split because test split is held back; test split not rerun for this issue without owner decision.`
+- `shortcut: search_documents capped at 2 per run; if a genuine answer needs more searches, raise MAX_SEARCH_CALLS.`
 
 ## Completion Criteria
 

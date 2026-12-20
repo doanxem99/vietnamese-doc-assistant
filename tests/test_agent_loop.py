@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import psycopg
 
-from core.agent.loop import LIMIT_ANSWER, Agent
+from core.agent.loop import LIMIT_ANSWER, SEARCH_LIMIT_NOTE, Agent
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import ToolOutput
 from core.agent.verifier import REFUSAL_ANSWER
@@ -234,6 +234,95 @@ def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
     assert payload["tool_name"] == "search_documents"
     assert "arguments" in payload
     assert "result" in payload
+
+
+def test_search_documents_is_capped_after_two_calls(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Search cap")
+    db_conn.commit()
+    chunk = make_chunk()
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "lần một"}),
+            tool_response("search_documents", {"query": "lần hai"}),
+            tool_response("search_documents", {"query": "lần ba"}),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Khách hàng Z có bao nhiêu nhân viên?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.refusal is True
+    assert len([call for call in toolkit.calls if call[0] == "search_documents"]) == 2
+    assert all(tool.name != "search_documents" for tool in llm.calls[2][1] or [])
+    second_search_message = [message for message in llm.calls[2][0] if message.role == "tool"][-1]
+    assert SEARCH_LIMIT_NOTE in (second_search_message.content or "")
+    assert result.steps[2].is_error is True
+    assert result.steps[2].result == SEARCH_LIMIT_NOTE
+
+
+def test_run_python_remains_available_after_search_cap(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Search cap mixed")
+    db_conn.commit()
+    chunk = make_chunk()
+    run_id = uuid4()
+
+    def handler(name: str, arguments: dict[str, Any]) -> ToolOutput:
+        if name == "search_documents":
+            return ToolOutput(
+                content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+                data=[chunk],
+            )
+        result = RunPythonResult(
+            run_id=run_id,
+            stdout="30\n",
+            stderr="",
+            exit_code=0,
+            timed_out=False,
+        )
+        return ToolOutput(content=result.model_dump_json(), data=result)
+
+    toolkit = FakeToolkit(handler)
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn"}),
+            tool_response("search_documents", {"query": "thanh toán"}),
+            tool_response("run_python", {"code": "print(30)"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [str(run_id)],
+                },
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is True
+    third_call_tools = llm.calls[2][1] or []
+    assert all(tool.name != "search_documents" for tool in third_call_tools)
+    assert any(tool.name == "run_python" for tool in third_call_tools)
+    assert len([call for call in toolkit.calls if call[0] == "run_python"]) == 1
 
 
 def test_agent_prunes_irrelevant_citation_before_verification(
