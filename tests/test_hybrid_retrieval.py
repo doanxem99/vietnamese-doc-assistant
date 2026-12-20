@@ -9,7 +9,7 @@ import psycopg
 from core.llm import EmbeddingResponse
 from core.models import ChunkInsert
 from core.repository import create_file, create_workspace, replace_chunks, set_file_status
-from core.retrieval.hybrid import HybridRetriever, get_chunk
+from core.retrieval.hybrid import MAX_PASSAGE_CHARS, HybridRetriever, get_chunk
 
 
 class FixedEmbedder:
@@ -204,7 +204,8 @@ def test_search_truncates_passages_but_get_chunk_returns_full_text(
     results = retriever.search(workspace.id, "nội dung dài")
 
     assert len(results) == 1
-    assert len(results[0].text) == 1500
+    assert MAX_PASSAGE_CHARS <= 1000
+    assert len(results[0].text) == MAX_PASSAGE_CHARS
     full = get_chunk(db_conn, workspace_id=workspace.id, chunk_id=results[0].chunk_id)
     assert full is not None
     assert full.text == long_text

@@ -16,7 +16,9 @@ from core.repository import (
     set_file_profile,
     set_file_status,
 )
+from core.retrieval.hybrid import MAX_PASSAGE_CHARS
 from core.retrieval.tools import (
+    MAX_DATAFRAME_ROWS,
     ToolError,
     describe_table,
     list_files,
@@ -193,7 +195,8 @@ def test_search_documents_returns_truncated_passages_with_citations(
     assert results[0].chunk_id
 
     long_results = search_documents(db_conn, workspace_id, FixedEmbedder(), "nội dung dài")
-    assert len(long_results[0].text) == 1500
+    assert MAX_PASSAGE_CHARS <= 1000
+    assert len(long_results[0].text) == MAX_PASSAGE_CHARS
 
 
 def test_search_documents_empty_query_returns_no_results(
@@ -243,7 +246,8 @@ def test_describe_table_returns_profile_and_limits_sample_rows(
     assert description.columns == ["Ngày đặt", "Khách hàng"]
     assert description.types == {"Ngày đặt": "object", "Khách hàng": "object"}
     assert description.row_count == 3000
-    assert len(description.sample_rows) == 20
+    assert MAX_DATAFRAME_ROWS <= 10
+    assert len(description.sample_rows) == MAX_DATAFRAME_ROWS
     assert description.detected_problems == []
 
     with pytest.raises(ToolError):

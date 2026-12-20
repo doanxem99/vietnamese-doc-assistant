@@ -41,7 +41,7 @@ from core.repository import (
     upsert_feedback,
 )
 from core.repository import create_workspace as insert_workspace
-from core.retrieval.hybrid import get_chunk
+from core.retrieval.hybrid import MAX_PASSAGE_CHARS, get_chunk
 from core.storage import ALLOWED_EXTENSIONS, FileStorage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -429,7 +429,7 @@ def ask_question_endpoint(
                                 "file_name": chunk.file_name,
                                 "page_number": chunk.page_number,
                                 "section": chunk.section,
-                                "text": chunk.text[:1500],
+                                "text": chunk.text[:MAX_PASSAGE_CHARS],
                             }
                         )
                 yield _sse("citations", {"citations": citations})

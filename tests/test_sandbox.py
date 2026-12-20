@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from core.sandbox.runner import SandboxRunner
+from core.sandbox.runner import MAX_STDOUT_CHARS, SandboxRunner
 
 SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local")
 
@@ -186,7 +186,8 @@ fig.savefig("/output/chart.png")
     result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
 
     assert result.exit_code == 0
-    assert len(result.stdout) == 2000
+    assert len(result.stdout) == MAX_STDOUT_CHARS
+    assert MAX_STDOUT_CHARS <= 1200
     assert len(result.artifacts) == 1
     artifact = result.artifacts[0]
     assert artifact.name == "chart.png"

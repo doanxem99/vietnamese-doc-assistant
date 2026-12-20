@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from core.llm import Embedder
 
-MAX_PASSAGE_CHARS = 1500
+MAX_PASSAGE_CHARS = 1000
 CANDIDATE_LIMIT = 20
 RRF_K = 60
 

@@ -12,7 +12,7 @@ from core.models import FileRecord
 from core.repository import FILE_COLUMNS, get_file
 from core.retrieval.hybrid import HybridRetriever, RetrievedChunk
 
-MAX_DATAFRAME_ROWS = 20
+MAX_DATAFRAME_ROWS = 10
 
 
 class ToolError(RuntimeError):
