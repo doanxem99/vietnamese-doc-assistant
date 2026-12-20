@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MAX_STDOUT_CHARS = 2000
+MAX_STDOUT_CHARS = 1200
 DEFAULT_SANDBOX_IMAGE = "vda-sandbox:local"
 SANDBOX_UID = 10001
 # Group-writable only: the container runs as uid 10001 with the host process gid.
