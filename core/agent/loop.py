@@ -19,8 +19,12 @@ from core.retrieval.hybrid import RetrievedChunk
 from core.sandbox.runner import RunPythonResult
 
 MAX_TOOL_CALLS = 12
+MAX_SEARCH_CALLS = 2
 MAX_SECONDS = 120.0
 MAX_RUN_PYTHON_RETRIES = 3
+SEARCH_LIMIT_NOTE = (
+    "Đã đủ lượt search_documents. Hãy gọi final_answer ngay với kết quả đã có hoặc câu từ chối."
+)
 LIMIT_ANSWER = (
     "Đã đạt giới hạn xử lý. Những thông tin đã kiểm chứng là chưa đủ; "
     "phần còn thiếu chưa được xác minh."
@@ -91,6 +95,7 @@ class Agent:
         conversation_id: UUID | None = None,
         workspace_summary: str | None = None,
         max_tool_calls: int = MAX_TOOL_CALLS,
+        max_search_calls: int = MAX_SEARCH_CALLS,
         max_seconds: float = MAX_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -101,6 +106,7 @@ class Agent:
         self._conversation_id = conversation_id
         self._workspace_summary = workspace_summary
         self._max_tool_calls = max_tool_calls
+        self._max_search_calls = max_search_calls
         self._max_seconds = max_seconds
         self._clock = clock
 
@@ -126,6 +132,7 @@ class Agent:
         cost_seen = False
         model_calls = 0
         tool_call_count = 0
+        search_call_count = 0
         verifier_attempts = 0
         failed_python_streak = 0
         messages: list[ChatMessage] = [
@@ -210,6 +217,9 @@ class Agent:
 
         final_answer_tools = [
             definition for definition in TOOL_DEFINITIONS if definition.name == "final_answer"
+        ]
+        search_limited_tools = [
+            definition for definition in TOOL_DEFINITIONS if definition.name != "search_documents"
         ]
 
         def parse_final_answer(
@@ -323,7 +333,12 @@ class Agent:
             if tool_call_count >= self._max_tool_calls:
                 return limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
 
-            response = self._llm.chat(messages, tools=TOOL_DEFINITIONS, temperature=0.0)
+            available_tools = (
+                search_limited_tools
+                if search_call_count >= self._max_search_calls
+                else TOOL_DEFINITIONS
+            )
+            response = self._llm.chat(messages, tools=available_tools, temperature=0.0)
             model_calls += 1
             usage = response.usage
             total_tokens += usage.total_tokens
@@ -461,7 +476,14 @@ class Agent:
                     return limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
                 tool_call_count += 1
 
-                if tool_call.name == "run_python" and failed_python_streak > MAX_RUN_PYTHON_RETRIES:
+                executed_search = False
+                if tool_call.name == "search_documents" and (
+                    search_call_count >= self._max_search_calls
+                ):
+                    output = ToolOutput(content=SEARCH_LIMIT_NOTE, is_error=True)
+                elif (
+                    tool_call.name == "run_python" and failed_python_streak > MAX_RUN_PYTHON_RETRIES
+                ):
                     output = ToolOutput(
                         content=(
                             "run_python đã thất bại quá số lần thử lại cho phép (3 lần). "
@@ -470,6 +492,9 @@ class Agent:
                         is_error=True,
                     )
                 else:
+                    if tool_call.name == "search_documents":
+                        search_call_count += 1
+                        executed_search = True
                     output = self._toolkit.execute(tool_call.name, tool_call.arguments)
 
                 if tool_call.name == "search_documents" and is_search_result_list(output.data):
@@ -505,10 +530,13 @@ class Agent:
                         "is_error": output.is_error,
                     },
                 )
+                content = output.content
+                if executed_search and search_call_count >= self._max_search_calls:
+                    content = f"{content}\n{SEARCH_LIMIT_NOTE}" if content else SEARCH_LIMIT_NOTE
                 messages.append(
                     ChatMessage(
                         role="tool",
                         tool_call_id=tool_call.id,
-                        content=with_budget(output.content),
+                        content=with_budget(content),
                     )
                 )
