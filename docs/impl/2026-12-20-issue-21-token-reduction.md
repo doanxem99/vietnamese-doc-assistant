@@ -80,10 +80,10 @@
 
 **Baseline:** dev split at commit `20dc06b`: 16,358.9 tokens/question, accuracy 98.5%, citation correctness 100.0%, refusal 100.0%, stability 95.6%, median latency 15.02s.
 
-- [ ] **Step 1: Ask owner approval and run dev split on new main commit:** `python -m evals.run --provider opencode --split dev --runs 3`.
-- [ ] **Step 2: Check accuracy/citation/stability/latency targets; fix regressions on dev and rerun with owner approval if needed.**
-- [ ] **Step 3: Record before/after tokens, accuracy, date, and commit on `main` in `docs/results.md`.**
-- [ ] **Step 4: Do not rerun test split without owner decision; note that decision in results.**
+- [x] **Step 1: Ask owner approval and run dev split on new main commit:** `python -m evals.run --provider opencode --split dev --runs 3`.
+- [x] **Step 2: Check accuracy/citation/stability/latency targets; fix regressions on dev and rerun with owner approval if needed.**
+- [x] **Step 3: Record before/after tokens, accuracy, date, and commit on `main` in `docs/results.md`.**
+- [x] **Step 4: Do not rerun test split without owner decision; note that decision in results.**
 
 ## Verification
 
@@ -107,7 +107,8 @@
 
 - Added `MAX_SEARCH_CALLS = 2` in `core/agent/loop.py`; once reached, `search_documents` is removed from the next LLM tool list and any extra search call returns `SEARCH_LIMIT_NOTE` without executing. `run_python` stays available for mixed questions.
 - Added tests for the search cap and mixed-question `run_python` availability; full local suite **152 passed, 1 skipped**; ruff, format, mypy, fake smoke eval, compose config pass.
-- Task 4 real dev measurement is pending owner approval after this follow-up merges to `main`.
+- Task 4 real dev measurement completed on `main` at `79383cc` (2026-12-20): **14,826.7 tokens/question** (65.1% lower than phase 1 baseline 42,446.9; 9.4% lower than dev baseline 16,358.9), accuracy 99.3%, citation 98.7%, refusal 100.0%, stability 97.8%, median latency 11.42s. The held-back test split was not rerun.
+- Full local checks after the follow-up: ruff check/format pass; mypy pass; pytest **152 passed, 1 skipped**; fake smoke eval pass; compose config pass.
 
 ## Accepted Risks and Shortcuts
 
