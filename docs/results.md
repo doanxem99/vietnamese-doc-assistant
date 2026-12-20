@@ -142,3 +142,53 @@ therefore graded against different ground truth for `q031` and `q035` (for
 example, `q031` changed from 72.549.180 đồng to 57.566.130 đồng and `q035`
 from 78.921.000 đồng to 55.244.700 đồng; `q039` stayed 66.138.080 đồng). Every
 number in this section matches that run's `report.json`.
+
+## Phase 2 issue 21 token reduction dev evaluation (2026-12-20)
+
+- Date: 2026-12-20
+- Commit: `79383cc` (on `main`; search-cap follow-up to `3d012c5`)
+- Provider: `opencode-go`
+- Split: `dev`
+- Questions: 45
+- Runs per question: 3
+
+| Metric | Result | Phase 1 target | Status |
+|---|---:|---:|---|
+| Accuracy | 99.3% | 70.0% | PASS |
+| Citation correctness | 98.7% | 80.0% | PASS |
+| Refusal accuracy | 100.0% | 80.0% | PASS |
+| Stability | 97.8% | 60.0% | PASS |
+| Cost | 14826.7 tokens/question | Record only | RECORDED |
+| Latency | 11.42s | Under 30s | PASS |
+
+Total tokens: 2001599
+Total cost: 0.0
+
+Missed targets: none.
+
+### Breakdown and notes
+
+- Document lookup: 33/33 correct, 33/33 citations correct.
+- Calculation: 33/33 correct.
+- Mixed: 44/45 correct, 45/46 citations correct. The single miss (`q042`, run 0) had the correct value `60.574.720 đồng` written with comma separators (`60,574,720`), so the number parser graded it wrong. One citation in `q040` run 2 pointed to the wrong page.
+- Unanswerable: 24/24 correct; the exact refusal rule no longer produced trailing punctuation.
+- Median tool calls from `agent_traces`: document lookup 2, calculation 2, mixed 3, unanswerable 2, combined calculation/mixed 3.0. Maximum `search_documents` calls per run was 2.
+- Changes measured: `SYSTEM_PROMPT` shortened from 1917 to 1396 characters; passage limit 1500 to 1000 characters; stdout limit 2000 to 1200 characters; dataframe sample rows 20 to 10; workspace summary cache added; `search_documents` capped at 2 calls per run.
+
+### Before and after
+
+| Metric | Phase 1 baseline (test, `745cb4e`) | Dev baseline (dev, `20dc06b`) | First token run (dev, `3d012c5`) | Token fix (dev, `79383cc`) | Target |
+|---|---:|---:|---:|---:|---:|
+| Accuracy | 48.9% | 98.5% | 96.3% | 99.3% | 70% |
+| Citation correctness | 42.9% | 100.0% | 98.7% | 98.7% | 80% |
+| Refusal accuracy | 100.0% | 100.0% | 91.7% | 100.0% | 80% |
+| Stability | 40.0% | 95.6% | 88.9% | 97.8% | 60% |
+| Tokens per question | 42,446.9 | 16,358.9 | 18,942.8 | 14,826.7 | record only |
+| Median latency | 34.15s | 15.02s | 14.95s | 11.42s | under 30s |
+
+Tokens per question are 65.1% lower than the phase 1 baseline and 9.4%
+lower than the dev baseline. The first token run regressed because unanswerable
+questions looped through up to 10 tool calls; the follow-up caps
+`search_documents` at 2 calls and keeps `run_python` available for mixed
+questions. The held-back test split was not rerun for this issue; a test rerun
+needs a separate owner decision.

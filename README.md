@@ -51,6 +51,8 @@ Real phase 1 evaluation on the held-back 15-question test split (3 runs per ques
 
 See `docs/results.md` for actual numbers, the phase 1 baseline, causes, and known limitations. Numbers are not invented; all values come from the recorded evaluation run.
 
+Phase 2 token-reduction dev measurement (45 questions, 3 runs, commit `79383cc`, 2026-12-20): 14,826.7 tokens/question, 99.3% accuracy, 98.7% citation correctness, 100.0% refusal accuracy, 97.8% stability, 11.42s median latency. This dev split is used for tuning; the held-back test table above remains the phase 1 acceptance baseline.
+
 ## Architecture
 
 See `docs/architecture.md` for the service layout, ingestion pipeline, hybrid retrieval, agent loop, sandbox, and security model. Major decisions are recorded in `docs/decisions/`.
