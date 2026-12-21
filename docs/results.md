@@ -192,3 +192,39 @@ questions looped through up to 10 tool calls; the follow-up caps
 `search_documents` at 2 calls and keeps `run_python` available for mixed
 questions. The held-back test split was not rerun for this issue; a test rerun
 needs a separate owner decision.
+
+## Phase 2 held-back test probe (2026-12-21)
+
+- Date: 2026-12-21
+- Commit: `891ff85` (on `main`)
+- Provider: `opencode-go`
+- Split: `test`
+- Questions: 15
+- Runs per question: 1
+- Status: **partial probe; formal Phase 2 acceptance not completed**
+
+| Metric | Probe result | Phase 2 target | Status |
+|---|---:|---:|---|
+| Accuracy | 100.0% | 85.0% | PASS |
+| Citation correctness | 100.0% | 90.0% | PASS |
+| Refusal accuracy | 100.0% | 90.0% | PASS |
+| Stability | not measured | 80.0% | NOT MEASURED |
+| Cost | 16558.3 tokens/question | 30% below phase 1 (29,712.8) | PASS |
+| Latency | 10.19s | Under 20s | PASS |
+
+Total tokens: 248374
+Total cost: 0.0
+
+### Breakdown and notes
+
+- Document lookup: 4/4 correct, 4/4 citations correct.
+- Calculation: 4/4 correct.
+- Mixed: 5/5 correct, 5/5 citations correct.
+- Unanswerable: 2/2 correct.
+- Tokens per question are 61.0% lower than the phase 1 baseline 42,446.9.
+- Stability cannot be judged from one run per question. The remaining 30 runs
+  needed for the 3-run stability metric were not approved; Phase 2 acceptance
+  remains open in issue #22.
+- The 5 scanned invoice questions (`q011`-`q015`) are in the dev split. The dev
+  run at `79383cc` passed all 33/33 document lookup runs, including those
+  invoice questions.
