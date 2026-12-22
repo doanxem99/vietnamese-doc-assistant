@@ -170,15 +170,15 @@ docker compose config --quiet
 
 Expected: all pass; pytest reports the existing full suite passing (previous recorded baseline 152 passed, 1 skipped).
 
-- [ ] **Step 2: Review diff and commit**
+- [x] **Step 2: Review diff and commit**
 
 Confirm only intended docs changed. Commit with a docs message referencing issue #22.
 
-- [ ] **Step 3: Push branch and open PR**
+- [x] **Step 3: Push branch and open PR**
 
 Push and open a PR with the measured results summary. Wait for CI green. If CI fails for a real reason, fix and re-run; do not merge red CI.
 
-- [ ] **Step 4: Update issue #22**
+- [x] **Step 4: Update issue #22**
 
 After PR/CI passes and acceptance report is complete, comment the final numbers and report path on issue #22, then close it.
 
@@ -187,7 +187,8 @@ After PR/CI passes and acceptance report is complete, comment the final numbers 
 - Task 1 (2026-12-22): Started Docker Desktop and Compose `db`/`redis`; confirmed WSL Docker access and `vda-sandbox:local` image. Ran full held-back test split on `main` commit `910ca10`: 15 questions x 3 runs = 45 results, 0 errors, 704,154 total tokens, 15,647.9 tokens/question, 9.69s median latency, 100.0% accuracy, 100.0% citation correctness, 100.0% refusal accuracy, 100.0% stability. All Phase 2 targets passed. Report written to ignored `evals/reports/phase2-test/`.
 - Task 2: Appended the acceptance section and Phase 2 targeted values to `docs/results.md`, plus the Phase 2 known limitations section.
 - Task 3: Updated `README.md` Results to the held-back Phase 2 acceptance table and dev-split invoice coverage note. Updated `docs/architecture.md` for OCR fallback, confirmed spreadsheet cleaning, 1,000-char passage truncation, 1,200-char stdout truncation, 2-search cap, 64-entry workspace summary cache, and spreadsheet problem detection.
-- Verification (WSL, 2026-12-22): `ruff check .` pass; `ruff format --check .` 110 files formatted; `mypy apps core evals tests` no issues in 74 source files; `pytest -q` 152 passed, 1 skipped; fake-provider 10-question smoke evaluation 100.0% accuracy; `docker compose config --quiet` pass. Web checks were not run locally because WSL has no Linux Node; no files under `apps/web` changed and CI runs the web job.
+- Verification (WSL, 2026-12-22): `ruff check .` pass; `ruff format --check .` 110 files formatted; `mypy apps core evals tests` no issues in 74 source files; `pytest -q` 152 passed, 1 skipped; fake-provider 10-question smoke evaluation 100.0% accuracy; `docker compose config --quiet` pass. Web checks were not run locally because WSL has no Linux Node; no files under `apps/web` changed and CI web job passed.
+- Review and delivery (2026-12-22): Cross-model review (`opencode-go/qwen3.7-plus`) found no P0-P3 findings. Opened PR #76 (`issue-22-phase2-acceptance`); GitHub CI checks `python`, `web`, and `compose` passed. Issue #22 updated with final numbers and closed.
 
 ## Accepted Risks and Shortcuts
 
