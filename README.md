@@ -38,20 +38,22 @@ All sample data is synthetic.
 
 ## Results
 
-Real phase 1 evaluation on the held-back 15-question test split (3 runs per question, commit `304908f`, 2026-12-19):
+Real phase 2 acceptance evaluation on the held-back 15-question test split (3 runs per question, commit `910ca10`, 2026-12-22):
 
-| Metric | Result | Phase 1 target | Status |
+| Metric | Result | Phase 2 target | Status |
 |---|---:|---:|---|
-| Accuracy | 100.0% | 70.0% | Met |
-| Citation correctness | 100.0% | 80.0% | Met |
-| Refusal accuracy | 100.0% | 80.0% | Met |
-| Stability | 100.0% | 60.0% | Met |
-| Cost | 16,014.5 tokens/question | Record only | Recorded |
-| Latency | 14.19s median | Under 30s | Met |
+| Accuracy | 100.0% | 85.0% | Met |
+| Citation correctness | 100.0% | 90.0% | Met |
+| Refusal accuracy | 100.0% | 90.0% | Met |
+| Stability | 100.0% | 80.0% | Met |
+| Cost | 15,647.9 tokens/question | 30% below phase 1 (29,712.8) | Met |
+| Latency | 9.69s median | Under 20s | Met |
 
-See `docs/results.md` for actual numbers, the phase 1 baseline, causes, and known limitations. Numbers are not invented; all values come from the recorded evaluation run.
+Phase 2 cut tokens per question 63.1% below the original phase 1 baseline (42,446.9). The phase 1 acceptance run on the same held-back split (commit `304908f`) passed with 100% accuracy, citation, refusal, and stability, 16,014.5 tokens/question, and 14.19s median latency.
 
-Phase 2 token-reduction dev measurement (45 questions, 3 runs, commit `79383cc`, 2026-12-20): 14,826.7 tokens/question, 99.3% accuracy, 98.7% citation correctness, 100.0% refusal accuracy, 97.8% stability, 11.42s median latency. This dev split is used for tuning; the held-back test table above remains the phase 1 acceptance baseline.
+The dev split has 45 questions, including the 5 scanned invoices (`q011`-`q015`). The 3-run dev evaluation at commit `79383cc` passed all 33/33 document lookup runs, including those invoice questions.
+
+See `docs/results.md` for actual numbers, report commands, causes, and known limitations. Numbers are not invented; all values come from the recorded evaluation runs.
 
 ## Architecture
 

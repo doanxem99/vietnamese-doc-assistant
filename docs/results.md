@@ -223,8 +223,66 @@ Total cost: 0.0
 - Unanswerable: 2/2 correct.
 - Tokens per question are 61.0% lower than the phase 1 baseline 42,446.9.
 - Stability cannot be judged from one run per question. The remaining 30 runs
-  needed for the 3-run stability metric were not approved; Phase 2 acceptance
-  remains open in issue #22.
+  needed for the 3-run stability metric were not approved at probe time;
+  Phase 2 acceptance remained open until the evaluation below.
 - The 5 scanned invoice questions (`q011`-`q015`) are in the dev split. The dev
   run at `79383cc` passed all 33/33 document lookup runs, including those
   invoice questions.
+
+## Phase 2 held-back test acceptance (2026-12-22)
+
+- Date: 2026-12-22
+- Commit: `910ca10` (on `main`)
+- Provider: `opencode-go`
+- Split: `test`
+- Questions: 15
+- Runs per question: 3
+- Status: **Phase 2 targets met**
+
+| Metric | Result | Phase 2 target | Status |
+|---|---:|---:|---|
+| Accuracy | 100.0% | 85.0% | PASS |
+| Citation correctness | 100.0% | 90.0% | PASS |
+| Refusal accuracy | 100.0% | 90.0% | PASS |
+| Stability | 100.0% | 80.0% | PASS |
+| Cost | 15647.9 tokens/question | 30% below phase 1 (29,712.8) | PASS |
+| Latency | 9.69s | Under 20s | PASS |
+
+Total tokens: 704154
+Total cost: 0.0
+
+### Breakdown and notes
+
+- Document lookup: 12/12 correct, 12/12 citations correct.
+- Calculation: 12/12 correct.
+- Mixed: 15/15 correct, 15/15 citations correct.
+- Unanswerable: 6/6 correct.
+- All 45 runs completed with no errors.
+- Tokens per question are 63.1% lower than the phase 1 baseline 42,446.9.
+- The 5 scanned invoice questions (`q011`-`q015`) are in the dev split. The
+  3-run dev evaluation at `79383cc` passed all 33/33 document lookup runs,
+  including 3/3 runs for each invoice question.
+- `evals/metrics.py` built-in targets still hold phase 1 thresholds. Phase 2
+  thresholds above were checked directly from
+  `evals/reports/phase2-test/report.json`.
+- Local report files: `evals/reports/phase2-test/report.json` and `report.md`
+  (git-ignored). Run command:
+  `.venv/bin/python -m evals.run --provider opencode --split test --runs 3 --output-dir evals/reports/phase2-test`
+  with host database `localhost`, upload root `data/uploads`, and artifact root
+  `data/artifacts`.
+
+## Known limitations after phase 2
+
+- The held-back `test` split has 15 questions and does not include the 5
+  scanned invoice questions (`q011`-`q015`); OCR coverage comes from the dev
+  split evaluation at `79383cc`.
+- `evals/metrics.py` built-in targets still use phase 1 thresholds. Phase 2
+  target checks are manual until those thresholds are updated separately.
+- OCR requires Tesseract with Vietnamese language data in the worker
+  environment. Without it, image-only pages stay marked `needs_ocr` and have
+  no searchable text.
+- Spreadsheet problems are reported after upload, but clean CSVs are generated
+  only after the user confirms cleaning. Original uploads are never modified.
+- Authentication, authorization, history, and data deletion remain phase 3
+  work. The Compose API container also does not yet launch sandbox containers;
+  local evaluation runs the sandbox runner on the host with Docker access.
