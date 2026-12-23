@@ -72,6 +72,17 @@ See `docs/results.md` for actual numbers, report commands, causes, and known lim
 
 See `docs/architecture.md` for the service layout, ingestion pipeline, hybrid retrieval, agent loop, sandbox, and security model. Major decisions are recorded in `docs/decisions/`.
 
+## Production deployment
+
+For a single-server production deployment with Caddy HTTPS, API Docker-sandbox wiring, and daily PostgreSQL backups, see [docs/deployment.md](docs/deployment.md). Copy `.env.prod.example` to `.env.prod`, set `DOMAIN`, `POSTGRES_PASSWORD`, and `OPENCODE_API_KEY`, then:
+
+```bash
+docker build -f infra/Dockerfile.sandbox -t vda-sandbox:local .
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+```
+
+Actual cloud provisioning/deployment requires explicit owner approval of provider, server account, domain, and cost.
+
 ## Development
 
 ```bash

@@ -1,0 +1,7 @@
+FROM postgres:16-alpine
+
+COPY infra/backup.sh /usr/local/bin/vda-backup
+RUN chmod +x /usr/local/bin/vda-backup
+
+ENTRYPOINT ["/usr/local/bin/vda-backup"]
+CMD ["daemon"]
