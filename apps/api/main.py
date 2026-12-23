@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
+from apps.api.routes.admin import router as admin_router
 from apps.api.routes.auth import router as auth_router
 from apps.api.routes.workspaces import router as workspaces_router
 from core.db import run_migrations
@@ -62,6 +63,7 @@ def create_app(
         application.state.llm = llm
     if embedder is not None:
         application.state.embedder = embedder
+    application.include_router(admin_router)
     application.include_router(auth_router)
     application.include_router(workspaces_router)
 

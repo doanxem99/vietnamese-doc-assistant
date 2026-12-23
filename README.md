@@ -40,6 +40,15 @@ Each completed answer shows token count, cost, elapsed seconds, and the routing 
 
 4. Open `http://localhost:3000`, sign in with the sample account or create a new account, and use `http://localhost:8000/docs` for API docs. The public `/privacy` page explains storage and model handling; `/account` allows logout and deleting all of the signed-in user's data.
 
+5. Optional admin dashboard: after signing up an account, promote it to admin and open `/admin`:
+
+   ```bash
+   docker compose exec db psql -U app -d vietnamese_doc_assistant \
+     -c "UPDATE users SET is_admin = true WHERE email = 'you@example.com';"
+   ```
+
+   The dashboard reads `report.json` files from `evals/reports` (`EVAL_REPORTS_DIR`, mounted read-only at `/app/evals/reports` in Compose) and shows accuracy, citation, refusal, stability, cost, latency, date, and commit per run.
+
 ## Results
 
 Real phase 2 acceptance evaluation on the held-back 15-question test split (3 runs per question, commit `910ca10`, 2026-12-22):

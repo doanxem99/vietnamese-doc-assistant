@@ -541,6 +541,14 @@ export default function HomePage() {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
           <span>Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp</span>
           <nav aria-label="Tài khoản" className="flex items-center gap-2">
+            {user.is_admin ? (
+              <Link
+                href="/admin"
+                className="inline-flex min-h-8 items-center font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+              >
+                Quản trị
+              </Link>
+            ) : null}
             <Link
               href="/privacy"
               className="inline-flex min-h-8 items-center font-medium text-accent-strong underline underline-offset-2 hover:text-ink"

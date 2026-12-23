@@ -18,6 +18,7 @@ class Settings(BaseModel):
     sandbox_image: str = "vda-sandbox:local"
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
     session_cookie_secure: bool = False
+    eval_reports_dir: Path = Path(__file__).resolve().parents[2] / "evals" / "reports"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
     @classmethod
@@ -35,5 +36,11 @@ class Settings(BaseModel):
             sandbox_image=os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local"),
             session_cookie_secure=os.environ.get("SESSION_COOKIE_SECURE", "").strip().lower()
             in {"1", "true", "yes"},
+            eval_reports_dir=Path(
+                os.environ.get(
+                    "EVAL_REPORTS_DIR",
+                    str(Path(__file__).resolve().parents[2] / "evals" / "reports"),
+                )
+            ),
             cors_origins=cors_origins,
         )
