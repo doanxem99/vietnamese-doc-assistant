@@ -283,6 +283,34 @@ Total cost: 0.0
   no searchable text.
 - Spreadsheet problems are reported after upload, but clean CSVs are generated
   only after the user confirms cleaning. Original uploads are never modified.
-- Authentication, authorization, history, and data deletion remain phase 3
-  work. The Compose API container also does not yet launch sandbox containers;
-  local evaluation runs the sandbox runner on the host with Docker access.
+- Authentication, saved history, deletion, and privacy are implemented (issue #23).
+  The Compose API container does not yet launch sandbox containers; local
+  evaluation runs the sandbox runner on the host with Docker access.
+
+## Phase 3 model routing dev check (2026-12-23)
+
+- Date: 2026-12-23
+- Commit: `88886b7` (router and usage display)
+- Provider: `opencode-go`
+- Split: `dev`
+- Questions: 45
+- Runs per question: 1
+
+| Metric | Result | Phase 2 target | Status |
+|---|---:|---:|---|
+| Accuracy | 100.0% | 85.0% | PASS |
+| Citation correctness | 100.0% | 90.0% | PASS |
+| Refusal accuracy | 100.0% | 90.0% | PASS |
+| Stability | 100.0% | 80.0% | PASS |
+| Cost | 15005.6 tokens/question | 30% below phase 1 (29,712.8) | PASS |
+| Latency | 11.17s | Under 20s | PASS |
+
+Total tokens: 675252
+Total cost: 0.0
+
+### Breakdown and notes
+
+- 10 easy questions routed to `hy4-flash`; 35 complex questions routed to `deepseek-v4.1-flash`; every run stored its decision and model on `run_logs`.
+- This is a single-run dev check, not the held-back test acceptance run. The held-back `test` split was not rerun.
+- The sample workspace was ingested through the worker container so scanned invoices were OCR-searchable; the host evaluation used a copy of the workspace uploads for sandbox file access.
+- Local report: `evals/reports/phase3-routing-dev-final/report.json` (git-ignored).

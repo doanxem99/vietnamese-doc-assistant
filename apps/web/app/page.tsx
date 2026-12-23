@@ -45,6 +45,16 @@ function toChatMessage(message: ConversationMessage): ChatMessage {
     runId: message.run_id ?? undefined,
     pending: false,
     error: null,
+    usage:
+      message.role === "assistant"
+        ? {
+            totalTokens: message.total_tokens ?? 0,
+            costUsd: message.cost_usd ?? null,
+            totalSeconds: message.total_seconds ?? 0,
+            model: message.model ?? message.routing_decision?.model ?? null,
+            routingDecision: message.routing_decision ?? null,
+          }
+        : undefined,
   };
 }
 
@@ -466,6 +476,13 @@ export default function HomePage() {
               refusal: payload.refusal,
               verifierPassed: payload.verifier_passed,
               error: null,
+              usage: {
+                totalTokens: payload.total_tokens,
+                costUsd: payload.cost_usd ?? null,
+                totalSeconds: payload.total_seconds,
+                model: payload.model ?? payload.routing_decision?.model ?? null,
+                routingDecision: payload.routing_decision ?? null,
+              },
             }));
             setSelectedConversationId(payload.conversation_id);
           },

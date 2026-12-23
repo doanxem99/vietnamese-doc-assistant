@@ -30,6 +30,14 @@ export type Conversation = {
   created_at: string;
 };
 
+export type RoutingDecision = {
+  difficulty: "easy" | "hard";
+  model: string;
+  reason: string;
+  score: number;
+  signals: string[];
+};
+
 export type ConversationMessage = {
   id: string;
   conversation_id: string;
@@ -40,6 +48,11 @@ export type ConversationMessage = {
   artifacts: ArtifactRef[];
   run_id: string | null;
   created_at: string;
+  total_tokens?: number;
+  cost_usd?: number | null;
+  total_seconds?: number;
+  routing_decision?: RoutingDecision | null;
+  model?: string | null;
 };
 
 export type ConversationDetail = Conversation & {
@@ -107,7 +120,10 @@ export type DonePayload = {
   limit_reached: boolean;
   refusal: boolean;
   total_tokens: number;
+  cost_usd: number | null;
   total_seconds: number;
+  model?: string | null;
+  routing_decision?: RoutingDecision | null;
 };
 
 export type StreamHandlers = {

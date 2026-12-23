@@ -99,6 +99,13 @@ _CONVERSATION_COLUMNS = "id, workspace_id, title, created_at"
 _MESSAGE_COLUMNS = (
     "id, conversation_id, workspace_id, role, content, citations, artifacts, run_id, created_at"
 )
+_MESSAGE_SELECT_COLUMNS = (
+    "m.id, m.conversation_id, m.workspace_id, m.role, m.content, m.citations, "
+    "m.artifacts, m.run_id, m.created_at, "
+    "COALESCE(r.total_tokens, 0) AS total_tokens, r.cost_usd, "
+    "COALESCE(r.total_seconds, 0.0) AS total_seconds, "
+    "r.routing_decision, r.model"
+)
 
 
 def create_user(
@@ -255,9 +262,10 @@ def list_messages(
     conversation_id: UUID | str,
 ) -> list[ConversationMessage]:
     rows = conn.execute(
-        f"SELECT {_MESSAGE_COLUMNS} FROM messages "
-        "WHERE workspace_id = %s AND conversation_id = %s "
-        "ORDER BY created_at, id",
+        f"SELECT {_MESSAGE_SELECT_COLUMNS} FROM messages m "
+        "LEFT JOIN run_logs r ON r.id = m.run_id "
+        "WHERE m.workspace_id = %s AND m.conversation_id = %s "
+        "ORDER BY m.created_at, m.id",
         (_as_uuid(workspace_id), _as_uuid(conversation_id)),
     ).fetchall()
     return [ConversationMessage.model_validate(row) for row in rows]
@@ -432,11 +440,23 @@ def create_run_log(
     workspace_id: UUID | str,
     question: str,
     conversation_id: UUID | None = None,
+    model: str | None = None,
+    routing_decision: dict[str, Any] | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO run_logs (id, workspace_id, conversation_id, question) "
-        "VALUES (%s, %s, %s, %s)",
-        (run_id, _as_uuid(workspace_id), conversation_id, question),
+        "INSERT INTO run_logs "
+        "(id, workspace_id, conversation_id, question, model, routing_decision) "
+        "VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+        (
+            run_id,
+            _as_uuid(workspace_id),
+            conversation_id,
+            question,
+            model,
+            json.dumps(routing_decision, ensure_ascii=False)
+            if routing_decision is not None
+            else None,
+        ),
     )
 
 

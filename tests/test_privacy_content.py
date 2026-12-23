@@ -16,8 +16,10 @@ def test_privacy_page_names_storage_and_model_provider() -> None:
         "OpenCode Go",
         "OPENCODE_BASE_URL",
         "LLM_MODEL",
+        "CHEAP_LLM_MODEL",
         "EMBEDDING_MODEL",
         "deepseek-v4.1-flash",
+        "hy4-flash",
         "text-embedding-3-small",
     ):
         assert required in content
