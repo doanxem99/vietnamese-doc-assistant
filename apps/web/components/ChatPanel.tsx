@@ -4,6 +4,20 @@ import { apiUrl, type ArtifactRef, type Citation } from "@/lib/api";
 
 import { AnswerFeedback } from "./AnswerFeedback";
 
+export type MessageUsage = {
+  totalTokens: number;
+  costUsd: number | null;
+  totalSeconds: number;
+  model: string | null;
+  routingDecision: {
+    difficulty: "easy" | "hard";
+    model: string;
+    reason: string;
+    score: number;
+    signals: string[];
+  } | null;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -15,7 +29,40 @@ export type ChatMessage = {
   error?: string | null;
   refusal?: boolean;
   verifierPassed?: boolean;
+  usage?: MessageUsage;
 };
+
+function formatTokens(value: number): string {
+  return `${value.toLocaleString("vi-VN")} token`;
+}
+
+function formatCost(value: number | null): string {
+  if (value === null) {
+    return "chi phí không rõ";
+  }
+  return `${value.toLocaleString("vi-VN", {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+  })} USD`;
+}
+
+function formatSeconds(value: number): string {
+  return `${value.toLocaleString("vi-VN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} giây`;
+}
+
+function routingLabel(usage: MessageUsage): string | null {
+  if (!usage.routingDecision) {
+    return null;
+  }
+  const level =
+    usage.routingDecision.difficulty === "easy"
+      ? "Câu đơn giản"
+      : "Câu phức tạp";
+  return `${level} · ${usage.routingDecision.model}`;
+}
 
 type Props = {
   workspaceSelected: boolean;
@@ -287,6 +334,23 @@ export function ChatPanel({
                       >
                         {message.error}
                       </p>
+                    ) : null}
+                    {message.usage ? (
+                      <div
+                        aria-label="Thống kê sử dụng"
+                        className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-2 text-[11px] text-muted tabular-nums"
+                      >
+                        <span>{formatTokens(message.usage.totalTokens)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatCost(message.usage.costUsd)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatSeconds(message.usage.totalSeconds)}</span>
+                        {routingLabel(message.usage) ? (
+                          <span className="rounded bg-surface-muted px-1.5 py-0.5 font-medium text-ink">
+                            {routingLabel(message.usage)}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                     {message.runId && !message.pending ? (
                       <AnswerFeedback
