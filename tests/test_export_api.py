@@ -104,6 +104,65 @@ def _settings(tmp_path: Path) -> Settings:
     )
 
 
+def test_conversation_export_rejects_artifact_path_escape_and_symlink(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        signup_user(client, email="export-path@example.com")
+        workspace = client.post("/workspaces", json={"name": "Unsafe export"}).json()
+        workspace_id = UUID(workspace["id"])
+        run_id = uuid4()
+        artifact_dir = settings.artifact_root / str(workspace_id) / str(run_id)
+        artifact_dir.mkdir(parents=True)
+        secret_image = settings.artifact_root / "secret.png"
+        secret_image.write_bytes(_png())
+        symlink = artifact_dir / "link.png"
+        symlink.symlink_to(secret_image)
+        conversation = create_conversation(
+            db_conn,
+            workspace_id=workspace_id,
+            title="Unsafe artifacts",
+        )
+        add_message(
+            db_conn,
+            conversation_id=conversation.id,
+            workspace_id=workspace_id,
+            role="assistant",
+            content="Câu trả lời có biểu đồ.",
+            citations=[],
+            artifacts=[
+                {
+                    "run_id": str(run_id),
+                    "files": [
+                        {
+                            "name": "escape.png",
+                            "path": "../../secret.png",
+                            "media_type": "image/png",
+                        },
+                        {
+                            "name": "link.png",
+                            "path": "link.png",
+                            "media_type": "image/png",
+                        },
+                    ],
+                }
+            ],
+        )
+        db_conn.commit()
+        response = client.get(
+            f"/workspaces/{workspace_id}/conversations/{conversation.id}/export/docx"
+        )
+
+    assert response.status_code == 200
+    document = Document(BytesIO(response.content))
+    assert "Câu trả lời có biểu đồ." in "\n".join(
+        paragraph.text for paragraph in document.paragraphs
+    )
+    assert len(document.inline_shapes) == 0
+
+
 def test_conversation_export_returns_docx_and_pdf_with_citations_and_chart(
     db_conn: psycopg.Connection[dict[str, Any]],
     tmp_path: Path,
@@ -185,6 +244,18 @@ def test_table_export_returns_xlsx_data_and_rejects_unsupported(
         db_conn.commit()
         response = client.get(f"/workspaces/{workspace_id}/files/{file_id}/export.xlsx")
 
+        queued_file_id = uuid4()
+        create_file(
+            db_conn,
+            file_id=queued_file_id,
+            workspace_id=workspace_id,
+            original_name="queued.csv",
+            file_type="csv",
+            size_bytes=10,
+            storage_path=f"{workspace_id}/queued.csv",
+        )
+        db_conn.commit()
+        not_ready = client.get(f"/workspaces/{workspace_id}/files/{queued_file_id}/export.xlsx")
         missing = client.get(f"/workspaces/{workspace_id}/files/{uuid4()}/export.xlsx")
         missing_format = client.get(
             f"/workspaces/{workspace_id}/conversations/{uuid4()}/export/txt"
@@ -198,6 +269,7 @@ def test_table_export_returns_xlsx_data_and_rejects_unsupported(
     assert list(sheets) == ["expenses_2026"]
     frame = sheets["expenses_2026"]
     assert [str(value) for value in frame["Số tiền"].tolist()] == ["1000", "2000"]
+    assert not_ready.status_code == 400
     assert missing.status_code == 404
     assert missing_format.status_code in {404, 422}
 
@@ -205,7 +277,6 @@ def test_table_export_returns_xlsx_data_and_rejects_unsupported(
 def test_export_endpoints_are_scoped_to_authenticated_owner(
     api_client: TestClient,
     db_conn: psycopg.Connection[dict[str, Any]],
-    tmp_path: Path,
 ) -> None:
     workspace = api_client.post("/workspaces", json={"name": "Scoped export"}).json()
     workspace_id = workspace["id"]
@@ -214,14 +285,24 @@ def test_export_endpoints_are_scoped_to_authenticated_owner(
         workspace_id=UUID(workspace_id),
         title="Private",
     )
+    uploaded = api_client.post(
+        f"/workspaces/{workspace_id}/files",
+        files={"file": ("private.csv", b"a,b\n1,2\n", "text/csv")},
+    )
+    assert uploaded.status_code == 201
+    file_id = uploaded.json()["id"]
     db_conn.commit()
     assert api_client.post("/auth/logout").status_code == 204
     unauth = api_client.get(
         f"/workspaces/{workspace_id}/conversations/{conversation.id}/export/pdf"
     )
+    unauth_file = api_client.get(f"/workspaces/{workspace_id}/files/{file_id}/export.xlsx")
     signup_user(api_client, email="export-other@example.com")
     foreign = api_client.get(
         f"/workspaces/{workspace_id}/conversations/{conversation.id}/export/pdf"
     )
+    foreign_file = api_client.get(f"/workspaces/{workspace_id}/files/{file_id}/export.xlsx")
     assert unauth.status_code == 401
+    assert unauth_file.status_code == 401
     assert foreign.status_code == 404
+    assert foreign_file.status_code == 404
