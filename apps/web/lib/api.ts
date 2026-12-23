@@ -23,6 +23,29 @@ export type Workspace = {
 
 export type FileStatus = "queued" | "processing" | "ready" | "failed";
 
+export type Conversation = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  created_at: string;
+};
+
+export type ConversationMessage = {
+  id: string;
+  conversation_id: string;
+  workspace_id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  artifacts: ArtifactRef[];
+  run_id: string | null;
+  created_at: string;
+};
+
+export type ConversationDetail = Conversation & {
+  messages: ConversationMessage[];
+};
+
 export type FileRecord = {
   id: string;
   workspace_id: string;
@@ -201,6 +224,23 @@ export async function createWorkspace(name: string): Promise<Workspace> {
 
 export async function listFiles(workspaceId: string): Promise<FileRecord[]> {
   return requestJson<FileRecord[]>(`/workspaces/${workspaceId}/files`);
+}
+
+export async function listConversations(
+  workspaceId: string,
+): Promise<Conversation[]> {
+  return requestJson<Conversation[]>(
+    `/workspaces/${workspaceId}/conversations`,
+  );
+}
+
+export async function getConversation(
+  workspaceId: string,
+  conversationId: string,
+): Promise<ConversationDetail> {
+  return requestJson<ConversationDetail>(
+    `/workspaces/${workspaceId}/conversations/${conversationId}`,
+  );
 }
 
 export async function uploadFile(

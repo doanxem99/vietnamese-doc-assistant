@@ -2,7 +2,9 @@
 
 import { useRef, useState } from "react";
 
-import type { FileRecord, Workspace } from "@/lib/api";
+import type { Conversation, FileRecord, Workspace } from "@/lib/api";
+
+import { ConversationHistory } from "./ConversationHistory";
 
 type Props = {
   workspaces: Workspace[];
@@ -10,6 +12,12 @@ type Props = {
   selectedWorkspaceId: string | null;
   onSelectWorkspace: (id: string) => void;
   onCreateWorkspace: (name: string) => Promise<void>;
+  conversations: Conversation[];
+  conversationsLoading: boolean;
+  selectedConversationId: string | null;
+  historyDisabled: boolean;
+  onSelectConversation: (conversationId: string) => void;
+  onNewConversation: () => void;
   files: FileRecord[];
   filesLoading: boolean;
   uploadBusy: boolean;
@@ -51,6 +59,12 @@ export function WorkspaceSidebar({
   selectedWorkspaceId,
   onSelectWorkspace,
   onCreateWorkspace,
+  conversations,
+  conversationsLoading,
+  selectedConversationId,
+  historyDisabled,
+  onSelectConversation,
+  onNewConversation,
   files,
   filesLoading,
   uploadBusy,
@@ -144,6 +158,15 @@ export function WorkspaceSidebar({
           </button>
         </form>
       </div>
+
+      <ConversationHistory
+        conversations={conversations}
+        loading={conversationsLoading}
+        selectedConversationId={selectedConversationId}
+        disabled={historyDisabled || !selectedWorkspaceId}
+        onSelectConversation={onSelectConversation}
+        onNewConversation={onNewConversation}
+      />
 
       <div className="flex min-h-0 flex-1 flex-col p-3">
         <div className="flex items-center justify-between gap-2">

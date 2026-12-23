@@ -11,12 +11,16 @@ import {
   askQuestionStream,
   cleanFile,
   createWorkspace,
+  getConversation,
+  listConversations,
   listFiles,
   listWorkspaces,
   retryFile,
   submitFeedback,
   uploadFile,
   type Citation,
+  type Conversation,
+  type ConversationMessage,
   type FileRecord,
   type Workspace,
 } from "@/lib/api";
@@ -29,6 +33,19 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function toChatMessage(message: ConversationMessage): ChatMessage {
+  return {
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    citations: message.citations,
+    artifacts: message.artifacts,
+    runId: message.run_id ?? undefined,
+    pending: false,
+    error: null,
+  };
+}
+
 export default function HomePage() {
   const router = useRouter();
   const { user, loading: authLoading } = useCurrentUser();
@@ -39,6 +56,11 @@ export default function HomePage() {
   );
   const [files, setFiles] = useState<FileRecord[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    string | null
+  >(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -112,6 +134,7 @@ export default function HomePage() {
   useEffect(() => {
     if (!selectedWorkspaceId) {
       setFiles([]);
+      setConversations([]);
       return;
     }
     let cancelled = false;
@@ -144,6 +167,52 @@ export default function HomePage() {
     };
   }, [selectedWorkspaceId]);
 
+  const refreshConversations = useCallback(async (workspaceId: string) => {
+    try {
+      const items = await listConversations(workspaceId);
+      setConversations(items);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không tải được lịch sử trò chuyện.",
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedWorkspaceId) {
+      setConversations([]);
+      setConversationsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setConversationsLoading(true);
+    listConversations(selectedWorkspaceId)
+      .then((items) => {
+        if (!cancelled) {
+          setConversations(items);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSidebarError(
+            error instanceof Error
+              ? error.message
+              : "Không tải được lịch sử trò chuyện.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setConversationsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkspaceId]);
+
   useEffect(() => {
     if (!selectedWorkspaceId) {
       return;
@@ -165,6 +234,7 @@ export default function HomePage() {
       const workspace = await createWorkspace(name);
       setWorkspaces((current) => [...current, workspace]);
       setSelectedWorkspaceId(workspace.id);
+      setSelectedConversationId(null);
       setMessages([]);
       setSelectedCitation(null);
       setSelectedCitationNumber(null);
@@ -257,11 +327,45 @@ export default function HomePage() {
     );
   };
 
+  const handleSelectConversation = async (conversationId: string) => {
+    if (!selectedWorkspaceId || asking) {
+      return;
+    }
+    setSelectedConversationId(conversationId);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    setSidebarError(null);
+    try {
+      const detail = await getConversation(selectedWorkspaceId, conversationId);
+      setMessages(detail.messages.map(toChatMessage));
+    } catch (error: unknown) {
+      setSelectedConversationId(null);
+      setMessages([]);
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không tải được cuộc trò chuyện.",
+      );
+    }
+  };
+
+  const handleNewConversation = () => {
+    if (asking) {
+      return;
+    }
+    setSelectedConversationId(null);
+    setMessages([]);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    setSidebarError(null);
+  };
+
   const handleAsk = async () => {
     const trimmed = question.trim();
     if (!selectedWorkspaceId || asking || !trimmed) {
       return;
     }
+    const workspaceId = selectedWorkspaceId;
     const assistantId = makeId();
     const userMessage: ChatMessage = {
       id: makeId(),
@@ -284,37 +388,44 @@ export default function HomePage() {
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
     try {
-      await askQuestionStream(selectedWorkspaceId, trimmed, {
-        onDelta: (text) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            content: message.content + text,
-          }));
+      await askQuestionStream(
+        workspaceId,
+        trimmed,
+        {
+          onDelta: (text) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              content: message.content + text,
+            }));
+          },
+          onCitations: (citations) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              citations,
+            }));
+          },
+          onArtifacts: (artifacts) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              artifacts,
+            }));
+          },
+          onDone: (payload) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              content: payload.answer || message.content,
+              runId: payload.run_id,
+              pending: false,
+              refusal: payload.refusal,
+              verifierPassed: payload.verifier_passed,
+              error: null,
+            }));
+            setSelectedConversationId(payload.conversation_id);
+          },
         },
-        onCitations: (citations) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            citations,
-          }));
-        },
-        onArtifacts: (artifacts) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            artifacts,
-          }));
-        },
-        onDone: (payload) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            content: payload.answer || message.content,
-            runId: payload.run_id,
-            pending: false,
-            refusal: payload.refusal,
-            verifierPassed: payload.verifier_passed,
-            error: null,
-          }));
-        },
-      });
+        { conversationId: selectedConversationId },
+      );
+      await refreshConversations(workspaceId);
     } catch (error: unknown) {
       updateAssistant(assistantId, (message) => ({
         ...message,
@@ -324,6 +435,7 @@ export default function HomePage() {
             ? error.message
             : "Không nhận được câu trả lời. Vui lòng thử lại.",
       }));
+      await refreshConversations(workspaceId);
     } finally {
       setAsking(false);
     }
@@ -388,9 +500,19 @@ export default function HomePage() {
           selectedWorkspaceId={selectedWorkspaceId}
           onSelectWorkspace={(id) => {
             setSelectedWorkspaceId(id);
+            setSelectedConversationId(null);
+            setConversations([]);
             setMessages([]);
           }}
           onCreateWorkspace={handleCreateWorkspace}
+          conversations={conversations}
+          conversationsLoading={conversationsLoading}
+          selectedConversationId={selectedConversationId}
+          historyDisabled={asking}
+          onSelectConversation={(conversationId) => {
+            void handleSelectConversation(conversationId);
+          }}
+          onNewConversation={handleNewConversation}
           files={files}
           filesLoading={filesLoading}
           uploadBusy={uploadBusy}
