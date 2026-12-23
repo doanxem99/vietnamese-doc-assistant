@@ -54,6 +54,12 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - `GET /workspaces/{workspace_id}/files/{file_id}/export.xlsx` converts a ready `xlsx` or `csv` file into an XLSX workbook (all sheets preserved for XLSX).
 - DOCX uses `python-docx`; PDF uses PyMuPDF with bundled DejaVu fonts for Vietnamese; XLSX uses pandas/openpyxl. All routes require the authenticated workspace owner. Artifact lookups reject symlinks and path escapes.
 
+## Cost and routing
+
+- Each question is classified deterministically before the agent loop: simple lookup/refusal questions use `CHEAP_LLM_MODEL` (default `hy4-flash`), while calculation/mixed/complex questions use `LLM_MODEL` (default `deepseek-v4.1-flash`). Scoring gives +2 for calculation/mixed keywords, +2 for math symbols, +1 for questions longer than 18 tokens, and +1 for multiple question marks; score >= 2 routes to the strong model.
+- The routing decision (`difficulty`, `model`, `reason`, `score`, `signals`) is stored with the run in `run_logs.routing_decision`; selected model is stored in `run_logs.model`. Token count, provider cost, and elapsed seconds are summed across all model calls/retries and stored on the run log.
+- SSE `done` includes `total_tokens`, `cost_usd`, `total_seconds`, `model`, and `routing_decision`; conversation history joins `run_logs` so reloaded answers keep those values. The chat panel shows a compact usage line (`token`, `USD`, `giây`, routing label) under each completed assistant answer.
+
 ## Security notes
 
 - Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.

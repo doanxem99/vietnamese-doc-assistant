@@ -6,6 +6,7 @@ export default function PrivacyPage() {
   const providerBaseUrl =
     process.env.OPENCODE_BASE_URL?.trim() || "https://opencode.ai/inference/go";
   const chatModel = process.env.LLM_MODEL?.trim() || "deepseek-v4.1-flash";
+  const cheapModel = process.env.CHEAP_LLM_MODEL?.trim() || "hy4-flash";
   const embeddingModel =
     process.env.EMBEDDING_MODEL?.trim() || "text-embedding-3-small";
 
@@ -72,10 +73,12 @@ export default function PrivacyPage() {
             Ứng dụng dùng nhà cung cấp OpenCode Go qua{" "}
             <code>OPENCODE_BASE_URL</code> ({providerBaseUrl}). Câu hỏi, đoạn
             tài liệu tìm được và kết quả mã Python cần thiết được gửi tới mô
-            hình trò chuyện <code>LLM_MODEL</code> ({chatModel}); câu hỏi và nội
-            dung tài liệu được gửi tới mô hình embedding{" "}
-            <code>EMBEDDING_MODEL</code> ({embeddingModel}). Không có nhà cung
-            cấp mô hình nào khác được cấu hình trong ứng dụng này.
+            hình trò chuyện mạnh <code>LLM_MODEL</code> ({chatModel}) cho câu
+            hỏi phức tạp hoặc mô hình rẻ hơn <code>CHEAP_LLM_MODEL</code> (
+            {cheapModel}) cho câu hỏi đơn giản; câu hỏi và nội dung tài liệu
+            được gửi tới mô hình embedding <code>EMBEDDING_MODEL</code> (
+            {embeddingModel}). Không có nhà cung cấp mô hình nào khác được cấu
+            hình trong ứng dụng này.
           </p>
         </section>
 

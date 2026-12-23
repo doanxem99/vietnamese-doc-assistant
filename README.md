@@ -18,6 +18,8 @@ All sample data is synthetic.
 
 Saved conversations can be exported to DOCX or PDF with citations and chart artifacts; ready XLSX/CSV files can be exported to XLSX with the `Xuất DOCX`, `Xuất PDF`, and `Xuất XLSX` controls.
 
+Each completed answer shows token count, cost, elapsed seconds, and the routing decision. Simple questions route to the cheaper `CHEAP_LLM_MODEL` (default `hy4-flash`); complex questions use `LLM_MODEL` (default `deepseek-v4.1-flash`). Phase 3 routing dev check (45 questions, 1 run, commit `88886b7`, 2026-12-23): 100.0% accuracy, 100.0% citation correctness, 100.0% refusal accuracy, 15,005.6 tokens/question, 11.17s median latency.
+
 ## Quick start
 
 1. Copy `.env.example` to `.env` and set `OPENCODE_API_KEY`.

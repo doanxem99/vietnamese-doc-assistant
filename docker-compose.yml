@@ -105,6 +105,7 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}
       LLM_MODEL: ${LLM_MODEL:-deepseek-v4.1-flash}
+      CHEAP_LLM_MODEL: ${CHEAP_LLM_MODEL:-hy4-flash}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
     depends_on:
       api:
