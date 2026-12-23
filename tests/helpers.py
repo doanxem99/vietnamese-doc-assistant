@@ -21,9 +21,18 @@ DEFAULT_TEST_PASSWORD = "mat-khau-du-8"
 
 
 class ScriptedLLM:
-    def __init__(self, responses: list[ChatResponse]) -> None:
+    def __init__(
+        self,
+        responses: list[ChatResponse],
+        *,
+        chat_model: str | None = None,
+        cheap_model: str | None = None,
+    ) -> None:
         self.responses = list(responses)
         self.calls = 0
+        self.chat_model = chat_model
+        self.cheap_model = cheap_model
+        self.models: list[str | None] = []
 
     def chat(
         self,
@@ -32,9 +41,11 @@ class ScriptedLLM:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        model: str | None = None,
     ) -> ChatResponse:
         del messages, tools, temperature, session_id
         self.calls += 1
+        self.models.append(model)
         return self.responses.pop(0)
 
 

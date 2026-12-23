@@ -26,6 +26,7 @@ from apps.api.dependencies import (
 )
 from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
+from core.agent.routing import route_llm
 from core.agent.tools import WorkspaceToolkit
 from core.export import (
     ExportChart,
@@ -670,13 +671,15 @@ def ask_question_endpoint(
                     embedder=embedder,
                     sandbox_runner=sandbox_runner,
                 )
+                routed_llm, routing_decision = route_llm(llm, question)
                 agent = Agent(
-                    llm=llm,
+                    llm=routed_llm,
                     toolkit=toolkit,
                     conn=conn,
                     workspace_id=workspace_id,
                     conversation_id=conversation_id,
                     workspace_summary=build_workspace_summary(conn, workspace_id),
+                    routing_decision=routing_decision,
                 )
                 result = agent.run(question)
                 citations: list[dict[str, Any]] = []
@@ -736,7 +739,14 @@ def ask_question_endpoint(
                         "limit_reached": result.limit_reached,
                         "refusal": result.refusal,
                         "total_tokens": result.total_tokens,
+                        "cost_usd": result.cost_usd,
                         "total_seconds": result.total_seconds,
+                        "model": result.routing_decision.model
+                        if result.routing_decision is not None
+                        else None,
+                        "routing_decision": result.routing_decision.model_dump(mode="json")
+                        if result.routing_decision is not None
+                        else None,
                     },
                 )
         except Exception:

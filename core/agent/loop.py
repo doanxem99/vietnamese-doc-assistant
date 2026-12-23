@@ -10,6 +10,7 @@ import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.agent.prompts import system_prompt_with_workspace, verifier_retry_message
+from core.agent.routing import RoutingDecision
 from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
 from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
@@ -62,6 +63,7 @@ class AgentRunResult(BaseModel):
     cost_usd: float | None = None
     total_seconds: float = 0.0
     model_calls: int = 0
+    routing_decision: RoutingDecision | None = None
 
 
 def _parse_uuid_list(value: Any, label: str) -> tuple[list[UUID], list[str]]:
@@ -98,6 +100,7 @@ class Agent:
         max_search_calls: int = MAX_SEARCH_CALLS,
         max_seconds: float = MAX_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        routing_decision: RoutingDecision | None = None,
     ) -> None:
         self._llm = llm
         self._toolkit = toolkit
@@ -109,6 +112,7 @@ class Agent:
         self._max_search_calls = max_search_calls
         self._max_seconds = max_seconds
         self._clock = clock
+        self._routing_decision = routing_decision
 
     def run(self, question: str) -> AgentRunResult:
         run_id = uuid4()
@@ -119,6 +123,12 @@ class Agent:
             workspace_id=self._workspace_id,
             question=question,
             conversation_id=self._conversation_id,
+            model=self._routing_decision.model if self._routing_decision is not None else None,
+            routing_decision=(
+                self._routing_decision.model_dump(mode="json")
+                if self._routing_decision is not None
+                else None
+            ),
         )
         self._conn.commit()
 
@@ -204,6 +214,7 @@ class Agent:
                 cost_usd=total_cost if cost_seen else None,
                 total_seconds=elapsed,
                 model_calls=model_calls,
+                routing_decision=self._routing_decision,
             )
 
         def limit_result(reason: str) -> AgentRunResult:

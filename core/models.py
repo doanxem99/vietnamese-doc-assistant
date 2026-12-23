@@ -127,6 +127,11 @@ class ConversationMessage(BaseModel):
     artifacts: list[dict[str, Any]]
     run_id: UUID | None = None
     created_at: datetime
+    total_tokens: int = 0
+    cost_usd: float | None = None
+    total_seconds: float = 0.0
+    routing_decision: dict[str, Any] | None = None
+    model: str | None = None
 
 
 class ConversationDetail(Conversation):

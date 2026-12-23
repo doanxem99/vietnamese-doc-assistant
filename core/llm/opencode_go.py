@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://opencode.ai/inference/go"
 DEFAULT_CHAT_MODEL = "deepseek-v4.1-flash"
+DEFAULT_CHEAP_MODEL = "hy4-flash"
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 RETRYABLE_STATUS_CODES = {408, 429}
 
@@ -35,6 +36,7 @@ class OpenCodeGoConfig(BaseModel):
     api_key: str = Field(repr=False)
     base_url: str = DEFAULT_BASE_URL
     chat_model: str = DEFAULT_CHAT_MODEL
+    cheap_model: str = DEFAULT_CHEAP_MODEL
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     timeout_seconds: float = 60.0
     max_retries: int = 2
@@ -49,6 +51,7 @@ class OpenCodeGoConfig(BaseModel):
             api_key=api_key,
             base_url=_env_or_default("OPENCODE_BASE_URL", DEFAULT_BASE_URL),
             chat_model=_env_or_default("LLM_MODEL", DEFAULT_CHAT_MODEL),
+            cheap_model=_env_or_default("CHEAP_LLM_MODEL", DEFAULT_CHEAP_MODEL),
             embedding_model=_env_or_default("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
         )
 
@@ -71,6 +74,14 @@ class OpenCodeGoClient:
         self._sleep = sleep
         self._session_id = f"ses_{uuid.uuid4().hex}"
 
+    @property
+    def chat_model(self) -> str:
+        return self._config.chat_model
+
+    @property
+    def cheap_model(self) -> str:
+        return self._config.cheap_model
+
     def chat(
         self,
         messages: Sequence[ChatMessage],
@@ -78,9 +89,10 @@ class OpenCodeGoClient:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        model: str | None = None,
     ) -> ChatResponse:
         payload: dict[str, Any] = {
-            "model": self._config.chat_model,
+            "model": model or self._config.chat_model,
             "messages": [message.to_openai() for message in messages],
             "temperature": temperature,
         }

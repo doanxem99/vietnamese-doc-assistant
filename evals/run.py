@@ -13,6 +13,7 @@ from psycopg.rows import dict_row
 
 from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
+from core.agent.routing import route_llm
 from core.agent.tools import WorkspaceToolkit
 from core.ingestion.pipeline import process_ingestion_job
 from core.llm import OpenCodeGoClient, OpenCodeGoConfig
@@ -299,12 +300,14 @@ def _build_real_runner(
                 embedder=provider,
                 sandbox_runner=sandbox_runner,
             )
+            routed_llm, routing_decision = route_llm(provider, question.question)
             agent = Agent(
-                llm=provider,
+                llm=routed_llm,
                 toolkit=toolkit,
                 conn=conn,
                 workspace_id=workspace.id,
                 workspace_summary=build_workspace_summary(conn, workspace.id),
+                routing_decision=routing_decision,
             )
             return agent.run(question.question)
 
