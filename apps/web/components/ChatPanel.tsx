@@ -28,6 +28,10 @@ type Props = {
   onCitationSelect: (citation: Citation) => void;
   selectedCitationId: string | null;
   onFeedback: (runId: string, rating: 1 | -1, note: string) => Promise<void>;
+  canExportConversation: boolean;
+  onExportConversation: (format: "docx" | "pdf") => Promise<void>;
+  exportingFormat: "docx" | "pdf" | null;
+  exportError: string | null;
 };
 
 function AnswerText({
@@ -170,6 +174,10 @@ export function ChatPanel({
   onCitationSelect,
   selectedCitationId,
   onFeedback,
+  canExportConversation,
+  onExportConversation,
+  exportingFormat,
+  exportError,
 }: Props) {
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -293,6 +301,35 @@ export function ChatPanel({
           </ol>
         )}
       </div>
+
+      {canExportConversation ? (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line bg-surface px-3 py-2">
+          <span className="text-[11px] font-medium text-muted">
+            Xuất hội thoại
+          </span>
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onClick={() => void onExportConversation("docx")}
+            className="min-h-8 rounded-md border border-line bg-surface px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "docx" ? "Đang xuất..." : "Xuất DOCX"}
+          </button>
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onClick={() => void onExportConversation("pdf")}
+            className="min-h-8 rounded-md border border-line bg-surface px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportingFormat === "pdf" ? "Đang xuất..." : "Xuất PDF"}
+          </button>
+          {exportError ? (
+            <span role="alert" className="text-[11px] text-danger-ink">
+              {exportError}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       <form
         className="border-t border-line bg-surface p-3"

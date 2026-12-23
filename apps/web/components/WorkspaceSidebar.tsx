@@ -26,6 +26,8 @@ type Props = {
   retryingId: string | null;
   onClean: (fileId: string) => Promise<void>;
   cleaningId: string | null;
+  onExportFile: (fileId: string, originalName: string) => Promise<void>;
+  exportingFileId: string | null;
   error: string | null;
 };
 
@@ -73,6 +75,8 @@ export function WorkspaceSidebar({
   retryingId,
   onClean,
   cleaningId,
+  onExportFile,
+  exportingFileId,
   error,
 }: Props) {
   const [name, setName] = useState("");
@@ -246,6 +250,21 @@ export function WorkspaceSidebar({
                       {STATUS_LABEL[file.status]}
                     </span>
                   </div>
+                  {file.status === "ready" &&
+                  (file.file_type === "xlsx" || file.file_type === "csv") ? (
+                    <button
+                      type="button"
+                      className="mt-1.5 min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={exportingFileId === file.id}
+                      onClick={() =>
+                        void onExportFile(file.id, file.original_name)
+                      }
+                    >
+                      {exportingFileId === file.id
+                        ? "Đang xuất..."
+                        : "Xuất XLSX"}
+                    </button>
+                  ) : null}
                   {file.status === "failed" ? (
                     <div className="mt-1.5">
                       {file.error_message ? (

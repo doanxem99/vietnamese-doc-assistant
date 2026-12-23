@@ -243,6 +243,54 @@ export async function getConversation(
   );
 }
 
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename.replace(/[\\/:*?"<>|]+/g, "-");
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function fetchDownload(path: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, { credentials: "include" });
+  } catch {
+    throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
+  }
+  if (!response.ok) {
+    notifyUnauthorized(path, response.status);
+    throw new ApiError(await readError(response), response.status);
+  }
+  return response.blob();
+}
+
+export async function downloadConversationExport(
+  workspaceId: string,
+  conversationId: string,
+  format: "docx" | "pdf",
+): Promise<void> {
+  const blob = await fetchDownload(
+    `/workspaces/${workspaceId}/conversations/${conversationId}/export/${format}`,
+  );
+  triggerDownload(blob, `hoi-thoai-${conversationId.slice(0, 8)}.${format}`);
+}
+
+export async function downloadTableExport(
+  workspaceId: string,
+  fileId: string,
+  originalName: string,
+): Promise<void> {
+  const blob = await fetchDownload(
+    `/workspaces/${workspaceId}/files/${fileId}/export.xlsx`,
+  );
+  const stem = originalName.replace(/\.[^.]+$/, "") || "bang-tinh";
+  triggerDownload(blob, `${stem}.xlsx`);
+}
+
 export async function uploadFile(
   workspaceId: string,
   file: File,
