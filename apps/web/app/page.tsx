@@ -11,6 +11,8 @@ import {
   askQuestionStream,
   cleanFile,
   createWorkspace,
+  downloadConversationExport,
+  downloadTableExport,
   getConversation,
   listConversations,
   listFiles,
@@ -65,6 +67,11 @@ export default function HomePage() {
   const [uploadBusy, setUploadBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [cleaningId, setCleaningId] = useState<string | null>(null);
+  const [exportingFileId, setExportingFileId] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<"docx" | "pdf" | null>(
+    null,
+  );
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -305,6 +312,44 @@ export default function HomePage() {
     }
   };
 
+  const handleExportFile = async (fileId: string, originalName: string) => {
+    if (!selectedWorkspaceId || exportingFileId) {
+      return;
+    }
+    setExportingFileId(fileId);
+    setSidebarError(null);
+    try {
+      await downloadTableExport(selectedWorkspaceId, fileId, originalName);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error ? error.message : "Không thể xuất bảng tính.",
+      );
+    } finally {
+      setExportingFileId(null);
+    }
+  };
+
+  const handleExportConversation = async (format: "docx" | "pdf") => {
+    if (!selectedWorkspaceId || !selectedConversationId || exportingFormat) {
+      return;
+    }
+    setExportingFormat(format);
+    setExportError(null);
+    try {
+      await downloadConversationExport(
+        selectedWorkspaceId,
+        selectedConversationId,
+        format,
+      );
+    } catch (error: unknown) {
+      setExportError(
+        error instanceof Error ? error.message : "Không thể xuất hội thoại.",
+      );
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const handleFeedback = async (
     runId: string,
     rating: 1 | -1,
@@ -334,6 +379,7 @@ export default function HomePage() {
     setSelectedConversationId(conversationId);
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
+    setExportError(null);
     setSidebarError(null);
     try {
       const detail = await getConversation(selectedWorkspaceId, conversationId);
@@ -357,6 +403,7 @@ export default function HomePage() {
     setMessages([]);
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
+    setExportError(null);
     setSidebarError(null);
   };
 
@@ -521,6 +568,8 @@ export default function HomePage() {
           retryingId={retryingId}
           onClean={handleClean}
           cleaningId={cleaningId}
+          onExportFile={handleExportFile}
+          exportingFileId={exportingFileId}
           error={sidebarError}
         />
         <ChatPanel
@@ -534,6 +583,12 @@ export default function HomePage() {
           onCitationSelect={handleCitationSelect}
           selectedCitationId={selectedCitation?.chunk_id ?? null}
           onFeedback={handleFeedback}
+          canExportConversation={
+            Boolean(selectedConversationId) && messages.length > 0
+          }
+          onExportConversation={handleExportConversation}
+          exportingFormat={exportingFormat}
+          exportError={exportError}
         />
         <CitationPanel
           citation={selectedCitation}

@@ -48,6 +48,12 @@ Hand-written tool-calling loop with temperature 0, at most 12 tool calls, 2 `sea
 
 Each `run_python` call launches a fresh container with no network, read-only root, non-root uid 10001, read-only `/data` with original workspace filenames, writable `/output`, CPU/memory/pids limits, 30-second timeout, stdout truncation to 1,200 chars, and cleanup after completion or timeout.
 
+## Export
+
+- `GET /workspaces/{workspace_id}/conversations/{conversation_id}/export/{docx|pdf}` generates an attachment containing the conversation title, questions/answers, numbered citations (file, page, section, passage), and embedded image artifacts (charts) resolved from the workspace/run artifact directory.
+- `GET /workspaces/{workspace_id}/files/{file_id}/export.xlsx` converts a ready `xlsx` or `csv` file into an XLSX workbook (all sheets preserved for XLSX).
+- DOCX uses `python-docx`; PDF uses PyMuPDF with bundled DejaVu fonts for Vietnamese; XLSX uses pandas/openpyxl. All routes require the authenticated workspace owner. Artifact lookups reject symlinks and path escapes.
+
 ## Security notes
 
 - Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.

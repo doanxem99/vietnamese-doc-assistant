@@ -8,6 +8,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY apps ./apps
 COPY core ./core
+COPY evals/data/fonts ./evals/data/fonts
 
 RUN pip install --no-cache-dir .
 

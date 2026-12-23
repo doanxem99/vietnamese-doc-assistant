@@ -16,6 +16,8 @@ After loading the sample workspace, open `http://localhost:3000` and ask:
 
 All sample data is synthetic.
 
+Saved conversations can be exported to DOCX or PDF with citations and chart artifacts; ready XLSX/CSV files can be exported to XLSX with the `Xuất DOCX`, `Xuất PDF`, and `Xuất XLSX` controls.
+
 ## Quick start
 
 1. Copy `.env.example` to `.env` and set `OPENCODE_API_KEY`.
