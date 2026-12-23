@@ -32,9 +32,9 @@ All sample data is synthetic.
    python -m evals.load_sample
    ```
 
-   Set `API_BASE_URL` if the API is not at `http://localhost:8000`. Running it again reuses the workspace and skips files already uploaded.
+   The loader signs in with the synthetic sample account, creating it on first run. Defaults are `sample@example.local` / `sample-password-2026`; override with `--email`/`--password` or `SAMPLE_USER_EMAIL`/`SAMPLE_USER_PASSWORD`. Set `API_BASE_URL` if the API is not at `http://localhost:8000`. Running it again reuses the workspace and skips files already uploaded.
 
-4. Open the web app at `http://localhost:3000` and the API docs at `http://localhost:8000/docs`.
+4. Open `http://localhost:3000`, sign in with the sample account or create a new account, and use `http://localhost:8000/docs` for API docs. The public `/privacy` page explains storage and model handling; `/account` allows logout and deleting all of the signed-in user's data.
 
 ## Results
 
@@ -82,7 +82,9 @@ npm run build
 
 ## Privacy and legal note
 
-Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
+The public privacy page at `/privacy` names where files, embeddings, conversations, and artifacts are stored and which OpenCode Go models receive content. Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
+
+Known auth limitations: email verification, password reset, and application-level login rate limiting are not included yet; the production deployment step adds proxy hardening.
 
 ## Repository map
 

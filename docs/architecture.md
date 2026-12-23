@@ -13,20 +13,26 @@ Docker Compose runs:
 
 ## Data flow
 
-1. **Upload**: `POST /workspaces/{id}/files` validates extension, 20 MB limit, and basic file signature; stores the file under a UUID path; inserts a `files` row; enqueues a Redis job.
-2. **Ingestion**: worker marks the file processing, parses PDF/DOCX with OCR fallback for image-only pages when Tesseract is available, or profiles XLSX/CSV, normalizes Vietnamese numbers/dates, chunks documents by section with page numbers, embeds chunks, and stores chunks/profile in one transaction. Failures roll back chunks and mark the file failed with a reason. Spreadsheet profiling detects problems such as mixed formats; clean CSVs are created only after explicit confirmation (`POST /workspaces/{id}/files/{file_id}/clean`) while the original upload stays unchanged.
-3. **Question**: `POST /workspaces/{id}/questions` streams SSE events. The agent calls document tools and `run_python`, then `final_answer`.
-4. **Verification**: citations must exist in this run's search results; artifacts must be run ids from this run's `run_python`; numbers must appear in cited text or `run_python` output. One correction round is allowed.
-5. **Evidence**: SSE emits `answer_delta`, `citations`, `artifacts`, `done`, or `error`. The frontend renders citations and collapsible code/chart panels.
+All API routes except `/health` and `/auth/signup`, `/auth/login`, `/auth/logout` require a valid `vda_session` cookie. Every workspace route resolves the workspace by `owner_user_id = current_user.id`; foreign workspaces return 404.
+
+1. **Account**: `POST /auth/signup` or `/auth/login` validates an email and hashes the password with stdlib `scrypt`; a random session token is returned as an `HttpOnly`, `SameSite=Lax` cookie while only its SHA-256 hash is stored in `sessions`. Logout deletes the session row and clears the cookie.
+2. **Upload**: authenticated `POST /workspaces/{id}/files` validates extension, 20 MB limit, and basic file signature; stores the file under a UUID path; inserts a `files` row; enqueues a Redis job.
+3. **Ingestion**: worker marks the file processing, parses PDF/DOCX with OCR fallback for image-only pages when Tesseract is available, or profiles XLSX/CSV, normalizes Vietnamese numbers/dates, chunks documents by section with page numbers, embeds chunks, and stores chunks/profile in one transaction. Failures roll back chunks and mark the file failed with a reason. Spreadsheet profiling detects problems such as mixed formats; clean CSVs are created only after explicit confirmation (`POST /workspaces/{id}/files/{file_id}/clean`) while the original upload stays unchanged.
+4. **Question**: authenticated `POST /workspaces/{id}/questions` creates or continues a conversation, saves the user message, streams SSE events, and saves the assistant message with citations, artifacts, and run id. The agent calls document tools and `run_python`, then `final_answer`.
+5. **Verification**: citations must exist in this run's search results; artifacts must be run ids from this run's `run_python`; numbers must appear in cited text or `run_python` output. One correction round is allowed.
+6. **Evidence**: SSE emits `answer_delta`, `citations`, `artifacts`, `done`, or `error`; `done` includes `conversation_id`. The frontend renders citations, collapsible code/chart panels, and saved conversation history by workspace.
+7. **Delete all**: `DELETE /auth/account` locks owned workspace ids, deletes the user row so cascades remove sessions, workspaces, files, chunks, conversations, messages, feedback, run logs, and traces, removes upload/artifact directories, and clears the cookie.
 
 ## Data model
 
 `users`, `sessions`, `workspaces`, `files`, `chunks`, `conversations`, `messages`, `feedback`, `run_logs`, `agent_traces`.
 
-- Every workspace-owned query filters by `workspace_id`.
+- Every workspace-owned query filters by `owner_user_id` for API requests and by `workspace_id` for child records.
+- `users.password_hash` stores scrypt hashes; `sessions.token_hash` stores token hashes with expiry timestamps.
 - `chunks.embedding` is an untyped pgvector vector to allow model swaps.
 - `files.profile` stores spreadsheet schema summaries.
 - `chunks.needs_ocr` marks image-only pages whose OCR text is unavailable or failed.
+- `conversations` belong to a workspace; `messages` store role, content, citations, artifacts, and optional `run_id`.
 
 ## Retrieval
 
@@ -44,10 +50,13 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 
 ## Security notes
 
-- No authentication yet; phase 3 adds email login, sessions, history, and data deletion.
+- Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.
+- Email verification, password reset, and application-level login rate limiting are not implemented yet; production deployment (#27) should add proxy rate limits.
+- Legacy workspaces with `owner_user_id IS NULL` are hidden from all API users rather than migrated destructively.
 - File paths use generated UUIDs; artifact serving rejects symlinks and path escapes.
 - Uploads are limited to 20 MB and four extensions with basic signature checks.
 - Uploaded file text is treated as data; agent system prompt forbids following instructions found in files.
+- Public `/privacy` page names local upload/artifact volumes, PostgreSQL/pgvector, and OpenCode Go model settings; `/account` requires a second confirmation before deleting all owned data.
 - The API container does not yet run sandbox containers in Docker Compose; local evaluation runs the sandbox runner on the host with Docker access. Deployment wiring is tracked in phase 3.
 
 ## Evaluation
