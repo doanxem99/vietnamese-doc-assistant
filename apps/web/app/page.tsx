@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { ChatPanel, type ChatMessage } from "@/components/ChatPanel";
@@ -18,6 +20,7 @@ import {
   type FileRecord,
   type Workspace,
 } from "@/lib/api";
+import { useCurrentUser } from "@/lib/auth-client";
 
 function makeId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -27,6 +30,8 @@ function makeId(): string {
 }
 
 export default function HomePage() {
+  const router = useRouter();
+  const { user, loading: authLoading } = useCurrentUser();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
@@ -50,7 +55,19 @@ export default function HomePage() {
   >(null);
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/login");
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
     let cancelled = false;
+    if (!user) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    setWorkspacesLoading(true);
     listWorkspaces()
       .then((items) => {
         if (cancelled) {
@@ -76,7 +93,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user]);
 
   const refreshFiles = useCallback(async (workspaceId: string) => {
     try {
@@ -326,6 +343,16 @@ export default function HomePage() {
 
   const filesReady = files.some((file) => file.status === "ready");
 
+  if (authLoading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg">
+        <p className="text-sm text-muted" role="status">
+          Đang kiểm tra đăng nhập...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-bg lg:h-screen lg:min-h-0 lg:overflow-hidden">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
@@ -335,9 +362,23 @@ export default function HomePage() {
             Hỏi đáp có trích dẫn cho doanh nghiệp nhỏ
           </p>
         </div>
-        <p className="text-[11px] text-muted">
-          Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+          <span>Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp</span>
+          <nav aria-label="Tài khoản" className="flex items-center gap-2">
+            <Link
+              href="/privacy"
+              className="font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            >
+              Dữ liệu
+            </Link>
+            <Link
+              href="/account"
+              className="max-w-[12rem] truncate font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            >
+              {user.email}
+            </Link>
+          </nav>
+        </div>
       </header>
 
       <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(240px,280px)_minmax(0,1fr)_minmax(260px,340px)] lg:overflow-hidden">

@@ -43,6 +43,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://app:app@db:5432/vietnamese_doc_assistant}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       UPLOAD_DIR: /data/uploads
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
     volumes:
       - uploads:/data/uploads
     depends_on:
@@ -101,6 +102,9 @@ services:
       dockerfile: infra/Dockerfile.web
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-v4.1-flash}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
     depends_on:
       api:
         condition: service_healthy

@@ -1,3 +1,20 @@
+export type User = {
+  id: string;
+  email: string;
+  is_admin: boolean;
+  created_at: string;
+};
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 export type Workspace = {
   id: string;
   name: string;
@@ -60,6 +77,7 @@ export function apiUrl(path: string): string {
 
 export type DonePayload = {
   run_id: string;
+  conversation_id: string;
   answer: string;
   verifier_passed: boolean;
   verifier_errors: string[];
@@ -78,6 +96,16 @@ export type StreamHandlers = {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+function notifyUnauthorized(path: string, status: number): void {
+  if (
+    status === 401 &&
+    !path.startsWith("/auth/") &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new Event("vda:unauthorized"));
+  }
+}
+
 async function readError(response: Response): Promise<string> {
   try {
     const data = (await response.json()) as { detail?: unknown };
@@ -95,6 +123,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         ...(init?.headers ?? {}),
@@ -104,9 +133,59 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
   }
   if (!response.ok) {
-    throw new Error(await readError(response));
+    notifyUnauthorized(path, response.status);
+    throw new ApiError(await readError(response), response.status);
   }
   return (await response.json()) as T;
+}
+
+async function requestNoContent(
+  path: string,
+  init?: RequestInit,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
+  }
+  if (!response.ok) {
+    notifyUnauthorized(path, response.status);
+    throw new ApiError(await readError(response), response.status);
+  }
+}
+
+export async function signup(email: string, password: string): Promise<User> {
+  return requestJson<User>("/auth/signup", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function login(email: string, password: string): Promise<User> {
+  return requestJson<User>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function logout(): Promise<void> {
+  await requestNoContent("/auth/logout", { method: "POST" });
+}
+
+export async function getMe(): Promise<User> {
+  return requestJson<User>("/auth/me");
+}
+
+export async function deleteAccount(): Promise<void> {
+  await requestNoContent("/auth/account", { method: "DELETE" });
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {
@@ -134,13 +213,15 @@ export async function uploadFile(
   try {
     response = await fetch(`${API_BASE}/workspaces/${workspaceId}/files`, {
       method: "POST",
+      credentials: "include",
       body,
     });
   } catch {
     throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
   }
   if (!response.ok) {
-    throw new Error(await readError(response));
+    notifyUnauthorized(`/workspaces/${workspaceId}/files`, response.status);
+    throw new ApiError(await readError(response), response.status);
   }
   return (await response.json()) as FileRecord;
 }
@@ -201,21 +282,26 @@ export async function askQuestionStream(
   workspaceId: string,
   question: string,
   handlers: StreamHandlers,
-  signal?: AbortSignal,
+  options?: { conversationId?: string | null; signal?: AbortSignal },
 ): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/workspaces/${workspaceId}/questions`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
-      signal,
+      body: JSON.stringify({
+        question,
+        conversation_id: options?.conversationId ?? null,
+      }),
+      signal: options?.signal,
     });
   } catch {
     throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
   }
   if (!response.ok) {
-    throw new Error(await readError(response));
+    notifyUnauthorized(`/workspaces/${workspaceId}/questions`, response.status);
+    throw new ApiError(await readError(response), response.status);
   }
   if (!response.body) {
     throw new Error("Máy chủ không trả về luồng câu trả lời.");
