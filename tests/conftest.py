@@ -9,6 +9,7 @@ import psycopg
 import pytest
 import redis
 from fastapi.testclient import TestClient
+from helpers import signup_user
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
@@ -70,4 +71,14 @@ def api_client(
     )
     app = create_app(settings)
     with TestClient(app) as client:
+        signup_user(client, email="fixture-user@example.com")
         yield client
+
+
+@pytest.fixture
+def api_user(api_client: TestClient) -> dict[str, Any]:
+    response = api_client.get("/auth/me")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert isinstance(data, dict)
+    return data

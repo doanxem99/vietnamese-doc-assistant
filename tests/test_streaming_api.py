@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from fastapi.testclient import TestClient
+from helpers import signup_user
 
 from apps.api.config import Settings
 from apps.api.main import create_app
@@ -102,8 +103,12 @@ def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-def _seed_workspace(conn: psycopg.Connection[dict[str, Any]]) -> tuple[UUID, UUID]:
-    workspace = create_workspace(conn, "Streaming")
+def _seed_workspace(
+    conn: psycopg.Connection[dict[str, Any]],
+    *,
+    owner_user_id: UUID,
+) -> tuple[UUID, UUID]:
+    workspace = create_workspace(conn, "Streaming", owner_user_id=owner_user_id)
     file_record = create_file(
         conn,
         workspace_id=workspace.id,
@@ -137,12 +142,6 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_id, _ = _seed_workspace(db_conn)
-    chunk_row = db_conn.execute(
-        "SELECT id FROM chunks WHERE workspace_id = %s", (workspace_id,)
-    ).fetchone()
-    assert chunk_row is not None
-    chunk_id = chunk_row["id"]
     sandbox = FakeSandboxRunner()
     llm = ScriptedLLM(
         [
@@ -152,7 +151,7 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
                 "final_answer",
                 {
                     "answer": "Doanh thu năm 2026 là 3.136.217.000 đồng.",
-                    "citations": [str(chunk_id)],
+                    "citations": [],
                     "artifacts": [str(sandbox.run_id)],
                 },
             ),
@@ -171,6 +170,15 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
         sandbox_runner=sandbox,  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-owner@example.com")
+        workspace_id, _ = _seed_workspace(db_conn, owner_user_id=UUID(user["id"]))
+        chunk_row = db_conn.execute(
+            "SELECT id FROM chunks WHERE workspace_id = %s", (workspace_id,)
+        ).fetchone()
+        assert chunk_row is not None
+        chunk_id = chunk_row["id"]
+        # Give the scripted agent a real search result to cite.
+        llm.responses[-1].tool_calls[0].arguments["citations"] = [str(chunk_id)]
         response = client.post(
             f"/workspaces/{workspace_id}/questions",
             json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
@@ -208,9 +216,6 @@ def test_question_stream_isolates_workspaces_and_rejects_missing_workspace(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_a, _ = _seed_workspace(db_conn)
-    workspace_b = create_workspace(db_conn, "Empty workspace")
-    db_conn.commit()
     llm = ScriptedLLM(
         [
             tool_response("search_documents", {"query": "doanh thu"}),
@@ -233,6 +238,11 @@ def test_question_stream_isolates_workspaces_and_rejects_missing_workspace(
         sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-isolation@example.com")
+        owner_user_id = UUID(user["id"])
+        workspace_a, _ = _seed_workspace(db_conn, owner_user_id=owner_user_id)
+        workspace_b = create_workspace(db_conn, "Empty workspace", owner_user_id=owner_user_id)
+        db_conn.commit()
         response = client.post(
             f"/workspaces/{workspace_b.id}/questions",
             json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
@@ -259,15 +269,7 @@ def test_artifact_endpoint_serves_workspace_file_and_rejects_traversal(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_id, _ = _seed_workspace(db_conn)
-    other_workspace = create_workspace(db_conn, "Other")
-    db_conn.commit()
-    run_id = uuid4()
     artifact_root = tmp_path / "artifacts"
-    target_dir = artifact_root / str(workspace_id) / str(run_id)
-    target_dir.mkdir(parents=True)
-    (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
     settings = Settings(
         database_url=TEST_DATABASE_URL,
         redis_url=TEST_REDIS_URL,
@@ -281,6 +283,16 @@ def test_artifact_endpoint_serves_workspace_file_and_rejects_traversal(
         sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-artifact@example.com")
+        owner_user_id = UUID(user["id"])
+        workspace_id, _ = _seed_workspace(db_conn, owner_user_id=owner_user_id)
+        other_workspace = create_workspace(db_conn, "Other", owner_user_id=owner_user_id)
+        db_conn.commit()
+        run_id = uuid4()
+        target_dir = artifact_root / str(workspace_id) / str(run_id)
+        target_dir.mkdir(parents=True)
+        (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
         served = client.get(f"/workspaces/{workspace_id}/artifacts/{run_id}/chart.png")
         other = client.get(f"/workspaces/{other_workspace.id}/artifacts/{run_id}/chart.png")
         traversal = client.get(

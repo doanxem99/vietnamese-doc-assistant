@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from apps.api.config import Settings
 from apps.api.dependencies import (
+    get_current_user,
     get_db,
     get_embedder,
     get_llm,
@@ -27,15 +28,15 @@ from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import WorkspaceToolkit
 from core.ingestion.pipeline import apply_spreadsheet_cleaning
-from core.models import FeedbackRecord, FileRecord, Workspace
+from core.models import FeedbackRecord, FileRecord, UserRecord, Workspace
 from core.queue import JobQueue
 from core.repository import (
     create_file,
     get_file,
     get_run_log,
-    get_workspace,
+    get_workspace_for_user,
     list_files,
-    list_workspaces,
+    list_workspaces_for_user,
     reset_failed_file_for_retry,
     set_file_status,
     upsert_feedback,
@@ -46,6 +47,20 @@ from core.storage import ALLOWED_EXTENSIONS, FileStorage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 logger = logging.getLogger(__name__)
+
+CurrentUser = Annotated[UserRecord, Depends(get_current_user)]
+
+
+def _require_workspace(
+    db: psycopg.Connection[Any],
+    workspace_id: UUID,
+    user_id: UUID,
+) -> Workspace:
+    workspace = get_workspace_for_user(db, workspace_id, user_id)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    return workspace
+
 
 MAX_UPLOAD_ERROR = "Tệp vượt quá giới hạn 20 MB"
 INVALID_TYPE_ERROR = "Định dạng tệp không được hỗ trợ"
@@ -184,17 +199,19 @@ def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
 
 @router.get("", response_model=list[Workspace])
 def list_workspaces_endpoint(
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> list[Workspace]:
-    return list_workspaces(db)
+    return list_workspaces_for_user(db, current_user.id)
 
 
 @router.post("", response_model=Workspace, status_code=status.HTTP_201_CREATED)
 def create_workspace_endpoint(
     payload: WorkspaceCreate,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> Workspace:
-    workspace = insert_workspace(db, payload.name)
+    workspace = insert_workspace(db, payload.name, owner_user_id=current_user.id)
     db.commit()
     return workspace
 
@@ -206,14 +223,14 @@ def create_workspace_endpoint(
 )
 def upload_file_endpoint(
     workspace_id: UUID,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
     storage: Annotated[FileStorage, Depends(get_storage)],
     queue: Annotated[JobQueue, Depends(get_queue)],
     settings: Annotated[Settings, Depends(get_settings)],
     file: Annotated[UploadFile, File(...)],
 ) -> FileRecord:
-    if get_workspace(db, workspace_id) is None:
-        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    _require_workspace(db, workspace_id, current_user.id)
 
     original_name = Path(file.filename or "").name
     extension = Path(original_name).suffix.lower()
@@ -260,10 +277,10 @@ def upload_file_endpoint(
 @router.get("/{workspace_id}/files", response_model=list[FileRecord])
 def list_files_endpoint(
     workspace_id: UUID,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> list[FileRecord]:
-    if get_workspace(db, workspace_id) is None:
-        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    _require_workspace(db, workspace_id, current_user.id)
     return list_files(db, workspace_id)
 
 
@@ -271,8 +288,10 @@ def list_files_endpoint(
 def get_file_endpoint(
     workspace_id: UUID,
     file_id: UUID,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> FileRecord:
+    _require_workspace(db, workspace_id, current_user.id)
     record = get_file(db, workspace_id=workspace_id, file_id=file_id)
     if record is None:
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
@@ -283,9 +302,11 @@ def get_file_endpoint(
 def clean_file_endpoint(
     workspace_id: UUID,
     file_id: UUID,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
     storage: Annotated[FileStorage, Depends(get_storage)],
 ) -> FileRecord:
+    _require_workspace(db, workspace_id, current_user.id)
     record = get_file(db, workspace_id=workspace_id, file_id=file_id)
     if record is None:
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
@@ -310,9 +331,11 @@ def clean_file_endpoint(
 def retry_file_endpoint(
     workspace_id: UUID,
     file_id: UUID,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
     queue: Annotated[JobQueue, Depends(get_queue)],
 ) -> FileRecord:
+    _require_workspace(db, workspace_id, current_user.id)
     record = get_file(db, workspace_id=workspace_id, file_id=file_id)
     if record is None:
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
@@ -349,10 +372,10 @@ def submit_feedback_endpoint(
     workspace_id: UUID,
     run_id: UUID,
     payload: FeedbackRequest,
+    current_user: CurrentUser,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> FeedbackRecord:
-    if get_workspace(db, workspace_id) is None:
-        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    _require_workspace(db, workspace_id, current_user.id)
     if get_run_log(db, workspace_id=workspace_id, run_id=run_id) is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu trả lời")
     record = upsert_feedback(
@@ -371,10 +394,11 @@ def ask_question_endpoint(
     workspace_id: UUID,
     payload: AskRequest,
     request: Request,
+    current_user: CurrentUser,
 ) -> StreamingResponse:
     settings: Settings = request.app.state.settings
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-        if get_workspace(conn, workspace_id) is None:
+        if get_workspace_for_user(conn, workspace_id, current_user.id) is None:
             raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
 
     llm = get_llm(request)
@@ -385,6 +409,9 @@ def ask_question_endpoint(
     def event_stream() -> Iterator[str]:
         try:
             with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+                if get_workspace_for_user(conn, workspace_id, current_user.id) is None:
+                    yield _sse("error", {"message": WORKSPACE_NOT_FOUND})
+                    return
                 toolkit = WorkspaceToolkit(
                     conn=conn,
                     workspace_id=workspace_id,
@@ -467,10 +494,11 @@ def get_artifact_endpoint(
     run_id: UUID,
     file_path: str,
     request: Request,
+    current_user: CurrentUser,
 ) -> FileResponse:
     settings: Settings = request.app.state.settings
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-        if get_workspace(conn, workspace_id) is None:
+        if get_workspace_for_user(conn, workspace_id, current_user.id) is None:
             raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
     base = (settings.artifact_root / str(workspace_id) / str(run_id)).resolve()
     raw_target = base / file_path
