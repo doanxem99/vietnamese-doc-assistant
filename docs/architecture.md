@@ -60,6 +60,13 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - The routing decision (`difficulty`, `model`, `reason`, `score`, `signals`) is stored with the run in `run_logs.routing_decision`; selected model is stored in `run_logs.model`. Token count, provider cost, and elapsed seconds are summed across all model calls/retries and stored on the run log.
 - SSE `done` includes `total_tokens`, `cost_usd`, `total_seconds`, `model`, and `routing_decision`; conversation history joins `run_logs` so reloaded answers keep those values. The chat panel shows a compact usage line (`token`, `USD`, `giây`, routing label) under each completed assistant answer.
 
+## Admin evaluation dashboard
+
+- `GET /admin/evaluation-runs` requires an authenticated user with `users.is_admin = true` (401 unauth, 403 non-admin) and returns `run_count`, per-run metrics (`accuracy`, `citation_correctness`, `refusal_accuracy`, `stability`, `average_tokens_per_question`, `median_latency_seconds`, `total_tokens`, `total_cost_usd`, `generated_at`, `commit`, split/provider/question counts), and averaged metrics across runs.
+- Reports are read from `EVAL_REPORTS_DIR` (default `evals/reports`; Compose mounts `./evals/reports` read-only at `/app/evals/reports`). Malformed report files and missing directories are skipped; an empty state is returned if no reports exist.
+- `/admin` Next.js page is visible only to admin accounts; it shows aggregate averages, per-run metric grids, date/commit, and loading/error/empty states. Home navigation shows `Quản trị` only for admins.
+- Admin accounts are provisioned by setting `users.is_admin` (documented in README).
+
 ## Security notes
 
 - Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.
