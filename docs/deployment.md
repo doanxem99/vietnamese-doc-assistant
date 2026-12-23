@@ -64,33 +64,24 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm backup o
 docker compose -f docker-compose.prod.yml --env-file .env.prod logs --tail=20 backup
 ```
 
-Restore into a running database (stop API/worker first if replacing live data):
+Restore into a running database (stop API/worker first if replacing live data; replace `/srv/vda/backups` if you changed `BACKUP_DIR`):
 
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod stop api worker
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec db \
-  pg_restore --clean --if-exists --no-owner --no-privileges \
-  -U app -d vietnamese_doc_assistant /backups/<dump-file>.dump
-```
-
-The backup service container sees dumps at `/backups`; copy a dump into the db container or run `pg_restore` through a one-off container with `${BACKUP_DIR}:/backups` mounted:
-
-```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps \
-  -v /srv/vda/backups:/backups --entrypoint pg_restore db \
-  --clean --if-exists --no-owner --no-privileges \
-  -U app -d vietnamese_doc_assistant /backups/<dump-file>.dump
+  -v /srv/vda/backups:/backups:ro --entrypoint sh db -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h db --clean --if-exists --no-owner --no-privileges -U "$POSTGRES_USER" -d "$POSTGRES_DB" /backups/<dump-file>.dump'
 docker compose -f docker-compose.prod.yml --env-file .env.prod start api worker
 ```
 
-Test restore on a temporary database before relying on a backup:
+The dump directory is mounted into a one-off `db`-image container that connects to the `db` service with the service credentials. Test restore on a temporary database before relying on a backup:
 
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod exec db \
   createdb -U app restore_test
 docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps \
-  -v /srv/vda/backups:/backups --entrypoint pg_restore db \
-  --no-owner --no-privileges -U app -d restore_test /backups/<dump-file>.dump
+  -v /srv/vda/backups:/backups:ro --entrypoint sh db -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h db --no-owner --no-privileges -U "$POSTGRES_USER" -d restore_test /backups/<dump-file>.dump'
 ```
 
 ## Operations and rollback
@@ -100,3 +91,4 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-dep
 - Rollback: check out the previous commit and run the same `up -d --build`; database migrations are additive and idempotent (`IF NOT EXISTS`), but restore the latest dump if a migration must be reverted.
 - Do not commit `.env.prod`, uploaded customer files, or database dumps. Only synthetic data is allowed in the repository.
 - Production requires `SESSION_COOKIE_SECURE=true` (set by `docker-compose.prod.yml`) and HTTPS access through Caddy.
+- Redis has no password and is reachable only on the internal `backend` network; never publish its port. Docker socket access is limited to the API container for sandbox containers.
