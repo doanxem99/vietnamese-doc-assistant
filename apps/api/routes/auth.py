@@ -26,8 +26,10 @@ from core.repository import (
     create_session,
     create_user,
     delete_session,
+    delete_user_account,
     get_user_by_email,
 )
+from core.storage import FileStorage
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -156,3 +158,28 @@ def me_endpoint(
     current_user: Annotated[UserRecord, Depends(get_current_user)],
 ) -> User:
     return _public_user(current_user)
+
+
+@router.delete("/account", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account_endpoint(
+    current_user: Annotated[UserRecord, Depends(get_current_user)],
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    workspace_ids = delete_user_account(db, user_id=current_user.id)
+    try:
+        upload_storage = FileStorage(settings.upload_dir)
+        artifact_storage = FileStorage(settings.artifact_root)
+        for workspace_id in workspace_ids:
+            upload_storage.delete_workspace(workspace_id)
+            artifact_storage.delete_workspace(workspace_id)
+    except (OSError, ValueError) as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Không thể xóa toàn bộ dữ liệu. Vui lòng thử lại.",
+        ) from exc
+    db.commit()
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_session_cookie(response, settings)
+    return response

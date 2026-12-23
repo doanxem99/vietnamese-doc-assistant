@@ -7,7 +7,12 @@ from uuid import uuid4
 import httpx2
 import pytest
 
-from evals.load_sample import LoadResult, ensure_sample_data, load_sample_workspace
+from evals.load_sample import (
+    LoadResult,
+    ensure_sample_data,
+    ensure_sample_session,
+    load_sample_workspace,
+)
 
 
 @pytest.fixture(scope="module")
@@ -157,5 +162,85 @@ def test_loader_raises_on_failed_file_or_timeout(sample_dir: Path) -> None:
     try:
         with pytest.raises(RuntimeError, match="upload failed"):
             load_sample_workspace(client, sample_dir, poll_interval=0.0, timeout_seconds=1.0)
+    finally:
+        client.close()
+
+
+def test_ensure_sample_session_signs_up_new_user() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request.url.path)
+        if request.method == "POST" and request.url.path == "/auth/signup":
+            return httpx2.Response(
+                201,
+                json={
+                    "id": str(uuid4()),
+                    "email": "sample@example.local",
+                    "is_admin": False,
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        return httpx2.Response(404, json={"detail": "not found"})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    try:
+        ensure_sample_session(
+            client,
+            email="sample@example.local",
+            password="sample-password-2026",
+        )
+    finally:
+        client.close()
+    assert calls == ["/auth/signup"]
+
+
+def test_ensure_sample_session_logs_in_existing_user() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request.url.path)
+        if request.method == "POST" and request.url.path == "/auth/signup":
+            return httpx2.Response(409, json={"detail": "Email này đã được đăng ký."})
+        if request.method == "POST" and request.url.path == "/auth/login":
+            return httpx2.Response(
+                200,
+                json={
+                    "id": str(uuid4()),
+                    "email": "sample@example.local",
+                    "is_admin": False,
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        return httpx2.Response(404, json={"detail": "not found"})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    try:
+        ensure_sample_session(
+            client,
+            email="sample@example.local",
+            password="sample-password-2026",
+        )
+    finally:
+        client.close()
+    assert calls == ["/auth/signup", "/auth/login"]
+
+
+def test_ensure_sample_session_rejects_invalid_credentials() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" and request.url.path == "/auth/signup":
+            return httpx2.Response(409, json={"detail": "Email này đã được đăng ký."})
+        if request.method == "POST" and request.url.path == "/auth/login":
+            return httpx2.Response(401, json={"detail": "Email hoặc mật khẩu không đúng."})
+        return httpx2.Response(404, json={"detail": "not found"})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    try:
+        with pytest.raises(RuntimeError, match="login"):
+            ensure_sample_session(
+                client,
+                email="sample@example.local",
+                password="wrong-password",
+            )
     finally:
         client.close()

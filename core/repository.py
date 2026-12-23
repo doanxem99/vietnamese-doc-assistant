@@ -263,6 +263,20 @@ def list_messages(
     return [ConversationMessage.model_validate(row) for row in rows]
 
 
+def delete_user_account(
+    conn: psycopg.Connection[Any],
+    *,
+    user_id: UUID,
+) -> list[UUID]:
+    rows = conn.execute(
+        "SELECT id FROM workspaces WHERE owner_user_id = %s FOR UPDATE",
+        (user_id,),
+    ).fetchall()
+    workspace_ids = [row["id"] for row in rows]
+    conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
+    return workspace_ids
+
+
 def create_file(
     conn: psycopg.Connection[Any],
     *,
