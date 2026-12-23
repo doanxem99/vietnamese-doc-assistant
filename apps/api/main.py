@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
+from apps.api.routes.auth import router as auth_router
 from apps.api.routes.workspaces import router as workspaces_router
 from core.db import run_migrations
 from core.llm import Embedder, LLMClient
@@ -45,7 +46,8 @@ def create_app(
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
-        allow_methods=["GET", "POST"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
     )
     application.state.settings = resolved_settings
@@ -60,6 +62,7 @@ def create_app(
         application.state.llm = llm
     if embedder is not None:
         application.state.embedder = embedder
+    application.include_router(auth_router)
     application.include_router(workspaces_router)
 
     @application.get("/health")

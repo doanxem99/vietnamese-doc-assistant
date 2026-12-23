@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Annotated, Any
 
 import psycopg
-from fastapi import Request
+from fastapi import Depends, HTTPException, Request
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
+from core.auth import AUTH_REQUIRED_MESSAGE, SESSION_COOKIE_NAME, hash_session_token
 from core.llm import Embedder, LLMClient, OpenCodeGoClient, OpenCodeGoConfig
+from core.models import UserRecord
 from core.queue import JobQueue
+from core.repository import get_user_by_session_hash
 from core.sandbox.runner import SandboxRunner
 from core.storage import FileStorage
 
@@ -60,3 +63,16 @@ def get_storage(request: Request) -> FileStorage:
 def get_queue(request: Request) -> JobQueue:
     queue: JobQueue = request.app.state.queue
     return queue
+
+
+def get_current_user(
+    request: Request,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+) -> UserRecord:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)
+    user = get_user_by_session_hash(db, hash_session_token(token))
+    if user is None:
+        raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)
+    return user
