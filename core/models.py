@@ -91,3 +91,43 @@ class FeedbackRecord(BaseModel):
     rating: FeedbackRating
     note: str | None = None
     created_at: datetime
+
+
+class User(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    email: str
+    is_admin: bool
+    created_at: datetime
+
+
+class UserRecord(User):
+    password_hash: str = Field(exclude=True)
+
+
+class Conversation(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    workspace_id: UUID
+    title: str
+    created_at: datetime
+
+
+class ConversationMessage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    conversation_id: UUID
+    workspace_id: UUID
+    role: Literal["user", "assistant"]
+    content: str
+    citations: list[dict[str, Any]]
+    artifacts: list[dict[str, Any]]
+    run_id: UUID | None = None
+    created_at: datetime
+
+
+class ConversationDetail(Conversation):
+    messages: list[ConversationMessage]
