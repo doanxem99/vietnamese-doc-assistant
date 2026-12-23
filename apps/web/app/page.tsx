@@ -479,13 +479,13 @@ export default function HomePage() {
           <nav aria-label="Tài khoản" className="flex items-center gap-2">
             <Link
               href="/privacy"
-              className="font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+              className="inline-flex min-h-8 items-center font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
             >
               Dữ liệu
             </Link>
             <Link
               href="/account"
-              className="max-w-[12rem] truncate font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+              className="inline-flex min-h-8 max-w-[12rem] items-center truncate font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
             >
               {user.email}
             </Link>

@@ -77,7 +77,7 @@ export default function AccountPage() {
           <h1 className="text-base font-semibold text-ink">Tài khoản</h1>
           <Link
             href="/"
-            className="text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            className="inline-flex min-h-8 items-center text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
           >
             Về trang làm việc
           </Link>

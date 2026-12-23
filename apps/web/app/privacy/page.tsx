@@ -20,13 +20,13 @@ export default function PrivacyPage() {
           >
             <Link
               href="/login"
-              className="text-accent-strong underline underline-offset-2 hover:text-ink"
+              className="inline-flex min-h-8 items-center text-accent-strong underline underline-offset-2 hover:text-ink"
             >
               Đăng nhập
             </Link>
             <Link
               href="/"
-              className="text-accent-strong underline underline-offset-2 hover:text-ink"
+              className="inline-flex min-h-8 items-center text-accent-strong underline underline-offset-2 hover:text-ink"
             >
               Trang làm việc
             </Link>

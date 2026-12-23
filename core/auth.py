@@ -10,6 +10,8 @@ from datetime import timedelta
 SESSION_COOKIE_NAME = "vda_session"
 SESSION_TTL = timedelta(days=7)
 PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 200
+AUTH_REQUIRED_MESSAGE = "Bạn cần đăng nhập để tiếp tục."
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8

@@ -57,11 +57,11 @@ export function AuthForm({ onAuthenticated }: Props) {
 
   return (
     <div className="w-full max-w-sm">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <h1 className="text-lg font-semibold text-ink">Trợ lý tài liệu</h1>
         <Link
           href="/privacy"
-          className="text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+          className="inline-flex min-h-8 items-center text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
         >
           Chính sách dữ liệu
         </Link>

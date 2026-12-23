@@ -24,8 +24,10 @@ export function ConversationHistory({
       aria-label="Lịch sử trò chuyện"
       className="border-b border-line p-3"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-ink">Lịch sử trò chuyện</h2>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <h2 className="whitespace-nowrap text-sm font-semibold text-ink">
+          Lịch sử trò chuyện
+        </h2>
         <button
           type="button"
           disabled={disabled}
