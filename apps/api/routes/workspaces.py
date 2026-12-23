@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 
@@ -27,6 +27,13 @@ from apps.api.dependencies import (
 from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import WorkspaceToolkit
+from core.export import (
+    ExportChart,
+    ExportMessage,
+    render_conversation_docx,
+    render_conversation_pdf,
+    render_table_xlsx,
+)
 from core.ingestion.pipeline import apply_spreadsheet_cleaning
 from core.models import (
     Conversation,
@@ -83,6 +90,90 @@ FILE_NOT_FOUND = "Không tìm thấy tệp"
 QUEUE_ERROR = "Không thể xếp hàng xử lý tệp"
 CONVERSATION_NOT_FOUND = "Không tìm thấy cuộc trò chuyện"
 DEFAULT_CONVERSATION_TITLE = "Cuộc trò chuyện"
+EXPORT_NOT_READY_ERROR = "Chỉ có thể xuất tệp bảng tính đã sẵn sàng"
+EXPORT_FAILED_ERROR = "Không thể xuất bảng tính"
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _attachment_response(content: bytes, media_type: str, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _read_export_artifact(
+    settings: Settings,
+    workspace_id: UUID,
+    run_id: str,
+    relative_path: str,
+) -> bytes | None:
+    try:
+        run_uuid = UUID(run_id)
+    except ValueError:
+        return None
+    base = (settings.artifact_root / str(workspace_id) / str(run_uuid)).resolve()
+    raw = base / relative_path
+    if raw.is_symlink():
+        return None
+    target = raw.resolve()
+    if base not in target.parents or not target.is_file():
+        return None
+    try:
+        return target.read_bytes()
+    except OSError:
+        return None
+
+
+def _export_messages(
+    db: psycopg.Connection[Any],
+    settings: Settings,
+    workspace_id: UUID,
+    conversation_id: UUID,
+) -> list[ExportMessage]:
+    export_messages: list[ExportMessage] = []
+    for message in list_messages(
+        db,
+        workspace_id=workspace_id,
+        conversation_id=conversation_id,
+    ):
+        charts: list[ExportChart] = []
+        for artifact in message.artifacts:
+            if not isinstance(artifact, dict):
+                continue
+            run_id = artifact.get("run_id")
+            files = artifact.get("files")
+            if not isinstance(run_id, str) or not isinstance(files, list):
+                continue
+            for file_info in files:
+                if not isinstance(file_info, dict):
+                    continue
+                media_type = file_info.get("media_type")
+                if not isinstance(media_type, str) or not media_type.startswith("image/"):
+                    continue
+                name = file_info.get("name") or file_info.get("path") or "chart.png"
+                relative_path = file_info.get("path") or file_info.get("name")
+                if not isinstance(name, str) or not isinstance(relative_path, str):
+                    continue
+                content = _read_export_artifact(
+                    settings,
+                    workspace_id,
+                    run_id,
+                    relative_path,
+                )
+                if content is not None:
+                    charts.append(ExportChart(name=name, content=content))
+        export_messages.append(
+            ExportMessage(
+                role=message.role,
+                content=message.content,
+                citations=list(message.citations),
+                charts=charts,
+            )
+        )
+    return export_messages
 
 
 def _conversation_title(question: str) -> str:
@@ -317,6 +408,41 @@ def get_file_endpoint(
     return record
 
 
+@router.get("/{workspace_id}/files/{file_id}/export.xlsx")
+def export_table_endpoint(
+    workspace_id: UUID,
+    file_id: UUID,
+    current_user: CurrentUser,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    _require_workspace(db, workspace_id, current_user.id)
+    record = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    if record.status != "ready" or record.file_type not in {"xlsx", "csv"}:
+        raise HTTPException(status_code=400, detail=EXPORT_NOT_READY_ERROR)
+    try:
+        path = FileStorage(settings.upload_dir).resolve(record.storage_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND) from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    try:
+        content = render_table_xlsx(
+            path,
+            record.file_type,
+            Path(record.original_name).stem or "Du_lieu",
+        )
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=EXPORT_FAILED_ERROR) from exc
+    return _attachment_response(
+        content,
+        XLSX_MEDIA_TYPE,
+        f"bang-tinh-{file_id}.xlsx",
+    )
+
+
 @router.post("/{workspace_id}/files/{file_id}/clean", response_model=FileRecord)
 def clean_file_endpoint(
     workspace_id: UUID,
@@ -435,6 +561,45 @@ def get_conversation_endpoint(
         raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
     messages = list_messages(db, workspace_id=workspace_id, conversation_id=conversation_id)
     return ConversationDetail(**conversation.model_dump(), messages=messages)
+
+
+@router.get("/{workspace_id}/conversations/{conversation_id}/export/{format}")
+def export_conversation_endpoint(
+    workspace_id: UUID,
+    conversation_id: UUID,
+    format: Literal["docx", "pdf"],
+    current_user: CurrentUser,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    _require_workspace(db, workspace_id, current_user.id)
+    conversation = get_conversation(
+        db,
+        workspace_id=workspace_id,
+        conversation_id=conversation_id,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+    messages = _export_messages(db, settings, workspace_id, conversation_id)
+    if format == "docx":
+        content = render_conversation_docx(
+            conversation.title,
+            conversation.created_at,
+            messages,
+        )
+        media_type = DOCX_MEDIA_TYPE
+    else:
+        content = render_conversation_pdf(
+            conversation.title,
+            conversation.created_at,
+            messages,
+        )
+        media_type = "application/pdf"
+    return _attachment_response(
+        content,
+        media_type,
+        f"hoi-thoai-{str(conversation_id)[:8]}.{format}",
+    )
 
 
 @router.post("/{workspace_id}/questions")

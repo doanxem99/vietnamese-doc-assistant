@@ -62,6 +62,7 @@ module = [
     "evals.data.generate_documents",
     "tests.*",
     "test_eval_questions",
+    "test_export_api",
     "test_export_core",
     "test_generate_documents",
 ]
