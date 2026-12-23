@@ -67,6 +67,14 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - `/admin` Next.js page is visible only to admin accounts; it shows aggregate averages, per-run metric grids, date/commit, and loading/error/empty states. Home navigation shows `Quản trị` only for admins.
 - Admin accounts are provisioned by setting `users.is_admin` (documented in README).
 
+## Production deployment
+
+- `docker-compose.prod.yml` runs Caddy HTTPS termination on ports 80/443, web, API, worker, PostgreSQL, Redis on an internal network, and a daily `backup` service; no database/Redis host ports are published.
+- `infra/Caddyfile` routes `/auth/*`, `/workspaces/*`, `/admin/*`, `/health`, `/docs*`, and `/openapi.json` to the API and other paths to the web app for one `${DOMAIN}`; Caddy obtains automatic HTTPS certificates.
+- `infra/Dockerfile.api.prod` installs Docker CLI; the API mounts `/var/run/docker.sock` and the absolute `DATA_DIR` at the same path as the host so sandbox bind mounts resolve. `infra/Dockerfile.web` accepts `NEXT_PUBLIC_API_URL` at build time.
+- `infra/backup.sh` writes daily custom-format PostgreSQL dumps to `BACKUP_DIR`, keeps `BACKUP_RETENTION_DAYS`, and documents `pg_restore`; see `docs/deployment.md` for prerequisites, verification, backup/restore, and rollback.
+- Actual cloud deployment is pending explicit owner approval of provider/account/domain/cost.
+
 ## Security notes
 
 - Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.
