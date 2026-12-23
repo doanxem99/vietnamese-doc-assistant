@@ -38,6 +38,40 @@ export type RoutingDecision = {
   signals: string[];
 };
 
+export type EvaluationRunSummary = {
+  run_id: string;
+  generated_at: string;
+  commit: string;
+  provider: string;
+  split: string;
+  questions: number;
+  runs_per_question: number;
+  accuracy: number;
+  citation_correctness: number;
+  refusal_accuracy: number;
+  stability: number;
+  average_tokens_per_question: number;
+  median_latency_seconds: number;
+  total_tokens: number;
+  total_cost_usd: number | null;
+};
+
+export type EvaluationAverages = {
+  accuracy: number;
+  citation_correctness: number;
+  refusal_accuracy: number;
+  stability: number;
+  average_tokens_per_question: number;
+  median_latency_seconds: number;
+  run_count: number;
+};
+
+export type EvaluationDashboard = {
+  run_count: number;
+  runs: EvaluationRunSummary[];
+  averages: EvaluationAverages | null;
+};
+
 export type ConversationMessage = {
   id: string;
   conversation_id: string;
@@ -225,6 +259,10 @@ export async function getMe(): Promise<User> {
 
 export async function deleteAccount(): Promise<void> {
   await requestNoContent("/auth/account", { method: "DELETE" });
+}
+
+export async function getAdminEvaluationRuns(): Promise<EvaluationDashboard> {
+  return requestJson<EvaluationDashboard>("/admin/evaluation-runs");
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {
