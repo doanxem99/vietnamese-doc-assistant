@@ -10,6 +10,7 @@ import pandas as pd
 import psycopg
 import redis
 from fastapi.testclient import TestClient
+from helpers import signup_user
 
 from apps.api.config import Settings
 from apps.api.main import create_app
@@ -133,6 +134,7 @@ def test_upload_rejects_invalid_type_signature_empty_and_oversize(
         max_upload_bytes=32,
     )
     with TestClient(create_app(small_settings)) as small_client:
+        signup_user(small_client, email="small-upload@example.com")
         workspace_small = create_workspace(small_client)
         oversize = small_client.post(
             f"/workspaces/{workspace_small}/files",

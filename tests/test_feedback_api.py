@@ -17,8 +17,10 @@ def _create_workspace(client: TestClient, name: str = "Feedback workspace") -> s
 
 def _seed_run(
     db_conn: psycopg.Connection[dict[str, Any]],
+    *,
+    owner_user_id: UUID,
 ) -> tuple[UUID, UUID]:
-    workspace = create_workspace(db_conn, "Feedback workspace")
+    workspace = create_workspace(db_conn, "Feedback workspace", owner_user_id=owner_user_id)
     db_conn.commit()
     run_id = uuid4()
     create_run_log(
@@ -33,9 +35,10 @@ def _seed_run(
 
 def test_feedback_endpoint_persists_and_updates_answer_feedback(
     api_client: TestClient,
+    api_user: dict[str, Any],
     db_conn: psycopg.Connection[dict[str, Any]],
 ) -> None:
-    workspace_id, run_id = _seed_run(db_conn)
+    workspace_id, run_id = _seed_run(db_conn, owner_user_id=UUID(api_user["id"]))
 
     response = api_client.post(
         f"/workspaces/{workspace_id}/runs/{run_id}/feedback",
@@ -78,9 +81,10 @@ def test_feedback_endpoint_persists_and_updates_answer_feedback(
 
 def test_feedback_validation_rejects_invalid_rating_and_long_note(
     api_client: TestClient,
+    api_user: dict[str, Any],
     db_conn: psycopg.Connection[dict[str, Any]],
 ) -> None:
-    workspace_id, run_id = _seed_run(db_conn)
+    workspace_id, run_id = _seed_run(db_conn, owner_user_id=UUID(api_user["id"]))
     invalid_payloads: tuple[dict[str, Any], ...] = (
         {},
         {"rating": 0},
@@ -102,10 +106,12 @@ def test_feedback_validation_rejects_invalid_rating_and_long_note(
 
 def test_feedback_cannot_cross_workspace_or_use_missing_run(
     api_client: TestClient,
+    api_user: dict[str, Any],
     db_conn: psycopg.Connection[dict[str, Any]],
 ) -> None:
-    workspace_id, run_id = _seed_run(db_conn)
-    other_workspace = create_workspace(db_conn, "Other workspace")
+    owner_user_id = UUID(api_user["id"])
+    workspace_id, run_id = _seed_run(db_conn, owner_user_id=owner_user_id)
+    other_workspace = create_workspace(db_conn, "Other workspace", owner_user_id=owner_user_id)
     db_conn.commit()
 
     cross_workspace = api_client.post(

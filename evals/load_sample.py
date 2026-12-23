@@ -14,6 +14,8 @@ from evals.data.generate_spreadsheets import generate_spreadsheets
 
 SAMPLE_WORKSPACE_NAME = "Sample workspace (synthetic)"
 DEFAULT_GENERATED_DIR = Path(__file__).resolve().parent / "data" / "generated"
+DEFAULT_SAMPLE_EMAIL = "sample@example.local"
+DEFAULT_SAMPLE_PASSWORD = "sample-password-2026"
 EXPECTED_FILES = (
     "customer_contract_an_nhien.pdf",
     "customer_contract_binh_minh.pdf",
@@ -64,6 +66,23 @@ def _response_json(response: httpx2.Response, context: str) -> Any:
         return response.json()
     except ValueError as exc:
         raise RuntimeError(f"{context} returned invalid JSON") from exc
+
+
+def ensure_sample_session(
+    client: httpx2.Client,
+    *,
+    email: str,
+    password: str,
+) -> None:
+    credentials = {"email": email.strip(), "password": password}
+    signup = client.post("/auth/signup", json=credentials)
+    if signup.status_code in {200, 201}:
+        return
+    if signup.status_code not in {401, 409}:
+        raise RuntimeError(f"Sample signup failed: HTTP {signup.status_code} {signup.text[:200]}")
+    login = client.post("/auth/login", json=credentials)
+    if login.status_code != 200:
+        raise RuntimeError(f"Sample login failed: HTTP {login.status_code} {login.text[:200]}")
 
 
 def load_sample_workspace(
@@ -169,11 +188,20 @@ def main() -> None:
         "--api-base-url",
         default=os.environ.get("API_BASE_URL", "http://localhost:8000"),
     )
+    parser.add_argument(
+        "--email",
+        default=os.environ.get("SAMPLE_USER_EMAIL", DEFAULT_SAMPLE_EMAIL),
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("SAMPLE_USER_PASSWORD", DEFAULT_SAMPLE_PASSWORD),
+    )
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_GENERATED_DIR)
     parser.add_argument("--timeout-seconds", type=float, default=120.0)
     args = parser.parse_args()
     try:
         with httpx2.Client(base_url=args.api_base_url, timeout=30.0) as client:
+            ensure_sample_session(client, email=args.email, password=args.password)
             result = load_sample_workspace(
                 client,
                 args.data_dir,

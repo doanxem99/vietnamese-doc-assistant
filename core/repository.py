@@ -2,12 +2,23 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 
-from core.models import ChunkInsert, FeedbackRecord, FileRecord, FileStatus, Workspace
+from core.auth import normalize_email
+from core.models import (
+    ChunkInsert,
+    Conversation,
+    ConversationMessage,
+    FeedbackRecord,
+    FileRecord,
+    FileStatus,
+    UserRecord,
+    Workspace,
+)
 
 FILE_COLUMNS = (
     "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
@@ -25,10 +36,16 @@ def _file_from_row(row: dict[str, Any] | None) -> FileRecord | None:
     return FileRecord.model_validate(row)
 
 
-def create_workspace(conn: psycopg.Connection[Any], name: str) -> Workspace:
+def create_workspace(
+    conn: psycopg.Connection[Any],
+    name: str,
+    *,
+    owner_user_id: UUID | None = None,
+) -> Workspace:
     row = conn.execute(
-        "INSERT INTO workspaces (id, name) VALUES (%s, %s) RETURNING id, name, created_at",
-        (uuid4(), name),
+        "INSERT INTO workspaces (id, name, owner_user_id) VALUES (%s, %s, %s) "
+        "RETURNING id, name, created_at",
+        (uuid4(), name, owner_user_id),
     ).fetchone()
     if row is None:
         raise RuntimeError("Workspace insert returned no row")
@@ -42,6 +59,18 @@ def list_workspaces(conn: psycopg.Connection[Any]) -> list[Workspace]:
     return [Workspace.model_validate(row) for row in rows]
 
 
+def list_workspaces_for_user(
+    conn: psycopg.Connection[Any],
+    user_id: UUID,
+) -> list[Workspace]:
+    rows = conn.execute(
+        "SELECT id, name, created_at FROM workspaces "
+        "WHERE owner_user_id = %s ORDER BY created_at, id",
+        (user_id,),
+    ).fetchall()
+    return [Workspace.model_validate(row) for row in rows]
+
+
 def get_workspace(
     conn: psycopg.Connection[Any],
     workspace_id: UUID | str,
@@ -51,6 +80,201 @@ def get_workspace(
         (_as_uuid(workspace_id),),
     ).fetchone()
     return Workspace.model_validate(row) if row is not None else None
+
+
+def get_workspace_for_user(
+    conn: psycopg.Connection[Any],
+    workspace_id: UUID | str,
+    user_id: UUID,
+) -> Workspace | None:
+    row = conn.execute(
+        "SELECT id, name, created_at FROM workspaces WHERE id = %s AND owner_user_id = %s",
+        (_as_uuid(workspace_id), user_id),
+    ).fetchone()
+    return Workspace.model_validate(row) if row is not None else None
+
+
+_USER_COLUMNS = "id, email, password_hash, is_admin, created_at"
+_CONVERSATION_COLUMNS = "id, workspace_id, title, created_at"
+_MESSAGE_COLUMNS = (
+    "id, conversation_id, workspace_id, role, content, citations, artifacts, run_id, created_at"
+)
+
+
+def create_user(
+    conn: psycopg.Connection[Any],
+    *,
+    email: str,
+    password_hash: str,
+    is_admin: bool = False,
+) -> UserRecord:
+    row = conn.execute(
+        "INSERT INTO users (id, email, password_hash, is_admin) "
+        f"VALUES (%s, %s, %s, %s) RETURNING {_USER_COLUMNS}",
+        (uuid4(), normalize_email(email), password_hash, is_admin),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("User insert returned no row")
+    return UserRecord.model_validate(row)
+
+
+def get_user_by_email(
+    conn: psycopg.Connection[Any],
+    email: str,
+) -> UserRecord | None:
+    row = conn.execute(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE lower(email) = %s",
+        (normalize_email(email),),
+    ).fetchone()
+    return UserRecord.model_validate(row) if row is not None else None
+
+
+def get_user_by_id(
+    conn: psycopg.Connection[Any],
+    user_id: UUID,
+) -> UserRecord | None:
+    row = conn.execute(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s",
+        (user_id,),
+    ).fetchone()
+    return UserRecord.model_validate(row) if row is not None else None
+
+
+def create_session(
+    conn: psycopg.Connection[Any],
+    *,
+    user_id: UUID,
+    token_hash: str,
+    expires_at: datetime,
+) -> None:
+    conn.execute(
+        "INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (%s, %s, %s, %s)",
+        (uuid4(), user_id, token_hash, expires_at),
+    )
+
+
+def get_user_by_session_hash(
+    conn: psycopg.Connection[Any],
+    token_hash: str,
+) -> UserRecord | None:
+    row = conn.execute(
+        "SELECT u.id, u.email, u.password_hash, u.is_admin, u.created_at "
+        "FROM sessions s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token_hash = %s AND s.expires_at > now()",
+        (token_hash,),
+    ).fetchone()
+    return UserRecord.model_validate(row) if row is not None else None
+
+
+def delete_session(
+    conn: psycopg.Connection[Any],
+    token_hash: str,
+) -> None:
+    conn.execute("DELETE FROM sessions WHERE token_hash = %s", (token_hash,))
+
+
+def create_conversation(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID,
+    title: str,
+) -> Conversation:
+    row = conn.execute(
+        "INSERT INTO conversations (id, workspace_id, title, created_at) "
+        "VALUES (%s, %s, %s, clock_timestamp()) "
+        f"RETURNING {_CONVERSATION_COLUMNS}",
+        (uuid4(), workspace_id, title),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Conversation insert returned no row")
+    return Conversation.model_validate(row)
+
+
+def list_conversations(
+    conn: psycopg.Connection[Any],
+    workspace_id: UUID | str,
+) -> list[Conversation]:
+    rows = conn.execute(
+        f"SELECT {_CONVERSATION_COLUMNS} FROM conversations "
+        "WHERE workspace_id = %s ORDER BY created_at DESC, id DESC",
+        (_as_uuid(workspace_id),),
+    ).fetchall()
+    return [Conversation.model_validate(row) for row in rows]
+
+
+def get_conversation(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    conversation_id: UUID | str,
+) -> Conversation | None:
+    row = conn.execute(
+        f"SELECT {_CONVERSATION_COLUMNS} FROM conversations WHERE id = %s AND workspace_id = %s",
+        (_as_uuid(conversation_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return Conversation.model_validate(row) if row is not None else None
+
+
+def add_message(
+    conn: psycopg.Connection[Any],
+    *,
+    conversation_id: UUID,
+    workspace_id: UUID,
+    role: str,
+    content: str,
+    citations: list[dict[str, Any]],
+    artifacts: list[dict[str, Any]],
+    run_id: UUID | None = None,
+) -> ConversationMessage:
+    row = conn.execute(
+        "INSERT INTO messages "
+        "(id, conversation_id, workspace_id, role, content, citations, artifacts, "
+        "run_id, created_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, clock_timestamp()) "
+        f"RETURNING {_MESSAGE_COLUMNS}",
+        (
+            uuid4(),
+            conversation_id,
+            workspace_id,
+            role,
+            content,
+            json.dumps(citations, ensure_ascii=False, default=str),
+            json.dumps(artifacts, ensure_ascii=False, default=str),
+            run_id,
+        ),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Message insert returned no row")
+    return ConversationMessage.model_validate(row)
+
+
+def list_messages(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    conversation_id: UUID | str,
+) -> list[ConversationMessage]:
+    rows = conn.execute(
+        f"SELECT {_MESSAGE_COLUMNS} FROM messages "
+        "WHERE workspace_id = %s AND conversation_id = %s "
+        "ORDER BY created_at, id",
+        (_as_uuid(workspace_id), _as_uuid(conversation_id)),
+    ).fetchall()
+    return [ConversationMessage.model_validate(row) for row in rows]
+
+
+def delete_user_account(
+    conn: psycopg.Connection[Any],
+    *,
+    user_id: UUID,
+) -> list[UUID]:
+    rows = conn.execute(
+        "SELECT id FROM workspaces WHERE owner_user_id = %s FOR UPDATE",
+        (user_id,),
+    ).fetchall()
+    workspace_ids = [row["id"] for row in rows]
+    conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
+    return workspace_ids
 
 
 def create_file(

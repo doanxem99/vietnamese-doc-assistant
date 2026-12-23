@@ -1,29 +1,26 @@
 from __future__ import annotations
 
-import json
 import os
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 from fastapi.testclient import TestClient
+from helpers import (
+    FakeSandboxRunner,
+    FixedEmbedder,
+    ScriptedLLM,
+    parse_sse,
+    signup_user,
+    tool_response,
+)
 
 from apps.api.config import Settings
 from apps.api.main import create_app
 from core.agent.verifier import REFUSAL_ANSWER
-from core.llm import (
-    ChatMessage,
-    ChatResponse,
-    EmbeddingResponse,
-    TokenUsage,
-    ToolCall,
-    ToolDefinition,
-)
 from core.models import ChunkInsert
 from core.repository import create_file, create_workspace, replace_chunks, set_file_status
-from core.sandbox.runner import RunPythonResult
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -32,78 +29,12 @@ TEST_DATABASE_URL = os.environ.get(
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/0")
 
 
-class ScriptedLLM:
-    def __init__(self, responses: list[ChatResponse]) -> None:
-        self.responses = list(responses)
-        self.calls = 0
-
-    def chat(
-        self,
-        messages: Sequence[ChatMessage],
-        tools: Sequence[ToolDefinition] | None = None,
-        *,
-        temperature: float = 0.0,
-        session_id: str | None = None,
-    ) -> ChatResponse:
-        del messages, tools, temperature, session_id
-        self.calls += 1
-        return self.responses.pop(0)
-
-
-class FixedEmbedder:
-    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
-        return EmbeddingResponse(vectors=[[1.0, 0.0, 0.0] for _ in texts])
-
-
-class FakeSandboxRunner:
-    def __init__(self) -> None:
-        self.run_id = uuid4()
-        self.calls: list[tuple[UUID, str]] = []
-
-    def run_python(
-        self,
-        workspace_id: UUID,
-        code: str,
-        *,
-        data_files: dict[str, str] | None = None,
-    ) -> RunPythonResult:
-        del data_files
-        self.calls.append((workspace_id, code))
-        return RunPythonResult(
-            run_id=self.run_id,
-            stdout="3136217000\n",
-            stderr="",
-            exit_code=0,
-            timed_out=False,
-        )
-
-
-def tool_response(name: str, arguments: dict[str, Any]) -> ChatResponse:
-    return ChatResponse(
-        content="",
-        tool_calls=[ToolCall(id=f"call_{uuid4().hex[:8]}", name=name, arguments=arguments)],
-        usage=TokenUsage(prompt_tokens=5, completion_tokens=1, total_tokens=6),
-        finish_reason="tool_calls",
-    )
-
-
-def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
-    events: list[tuple[str, dict[str, Any]]] = []
-    for block in body.strip().split("\n\n"):
-        event_name = ""
-        data: dict[str, Any] = {}
-        for line in block.splitlines():
-            if line.startswith("event: "):
-                event_name = line.removeprefix("event: ")
-            elif line.startswith("data: "):
-                data = json.loads(line.removeprefix("data: "))
-        if event_name:
-            events.append((event_name, data))
-    return events
-
-
-def _seed_workspace(conn: psycopg.Connection[dict[str, Any]]) -> tuple[UUID, UUID]:
-    workspace = create_workspace(conn, "Streaming")
+def _seed_workspace(
+    conn: psycopg.Connection[dict[str, Any]],
+    *,
+    owner_user_id: UUID,
+) -> tuple[UUID, UUID]:
+    workspace = create_workspace(conn, "Streaming", owner_user_id=owner_user_id)
     file_record = create_file(
         conn,
         workspace_id=workspace.id,
@@ -137,12 +68,6 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_id, _ = _seed_workspace(db_conn)
-    chunk_row = db_conn.execute(
-        "SELECT id FROM chunks WHERE workspace_id = %s", (workspace_id,)
-    ).fetchone()
-    assert chunk_row is not None
-    chunk_id = chunk_row["id"]
     sandbox = FakeSandboxRunner()
     llm = ScriptedLLM(
         [
@@ -152,7 +77,7 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
                 "final_answer",
                 {
                     "answer": "Doanh thu năm 2026 là 3.136.217.000 đồng.",
-                    "citations": [str(chunk_id)],
+                    "citations": [],
                     "artifacts": [str(sandbox.run_id)],
                 },
             ),
@@ -171,6 +96,15 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
         sandbox_runner=sandbox,  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-owner@example.com")
+        workspace_id, _ = _seed_workspace(db_conn, owner_user_id=UUID(user["id"]))
+        chunk_row = db_conn.execute(
+            "SELECT id FROM chunks WHERE workspace_id = %s", (workspace_id,)
+        ).fetchone()
+        assert chunk_row is not None
+        chunk_id = chunk_row["id"]
+        # Give the scripted agent a real search result to cite.
+        llm.responses[-1].tool_calls[0].arguments["citations"] = [str(chunk_id)]
         response = client.post(
             f"/workspaces/{workspace_id}/questions",
             json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
@@ -208,9 +142,6 @@ def test_question_stream_isolates_workspaces_and_rejects_missing_workspace(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_a, _ = _seed_workspace(db_conn)
-    workspace_b = create_workspace(db_conn, "Empty workspace")
-    db_conn.commit()
     llm = ScriptedLLM(
         [
             tool_response("search_documents", {"query": "doanh thu"}),
@@ -233,6 +164,11 @@ def test_question_stream_isolates_workspaces_and_rejects_missing_workspace(
         sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-isolation@example.com")
+        owner_user_id = UUID(user["id"])
+        workspace_a, _ = _seed_workspace(db_conn, owner_user_id=owner_user_id)
+        workspace_b = create_workspace(db_conn, "Empty workspace", owner_user_id=owner_user_id)
+        db_conn.commit()
         response = client.post(
             f"/workspaces/{workspace_b.id}/questions",
             json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
@@ -259,15 +195,7 @@ def test_artifact_endpoint_serves_workspace_file_and_rejects_traversal(
     tmp_path: Path,
 ) -> None:
     del redis_client
-    workspace_id, _ = _seed_workspace(db_conn)
-    other_workspace = create_workspace(db_conn, "Other")
-    db_conn.commit()
-    run_id = uuid4()
     artifact_root = tmp_path / "artifacts"
-    target_dir = artifact_root / str(workspace_id) / str(run_id)
-    target_dir.mkdir(parents=True)
-    (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
     settings = Settings(
         database_url=TEST_DATABASE_URL,
         redis_url=TEST_REDIS_URL,
@@ -281,6 +209,16 @@ def test_artifact_endpoint_serves_workspace_file_and_rejects_traversal(
         sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
+        user = signup_user(client, email="streaming-artifact@example.com")
+        owner_user_id = UUID(user["id"])
+        workspace_id, _ = _seed_workspace(db_conn, owner_user_id=owner_user_id)
+        other_workspace = create_workspace(db_conn, "Other", owner_user_id=owner_user_id)
+        db_conn.commit()
+        run_id = uuid4()
+        target_dir = artifact_root / str(workspace_id) / str(run_id)
+        target_dir.mkdir(parents=True)
+        (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
         served = client.get(f"/workspaces/{workspace_id}/artifacts/{run_id}/chart.png")
         other = client.get(f"/workspaces/{other_workspace.id}/artifacts/{run_id}/chart.png")
         traversal = client.get(

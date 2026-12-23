@@ -17,6 +17,7 @@ class Settings(BaseModel):
     artifact_root: Path = Path("/data/artifacts")
     sandbox_image: str = "vda-sandbox:local"
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+    session_cookie_secure: bool = False
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
     @classmethod
@@ -32,5 +33,7 @@ class Settings(BaseModel):
             upload_dir=Path(os.environ.get("UPLOAD_DIR", "/data/uploads")),
             artifact_root=Path(os.environ.get("ARTIFACT_ROOT", "/data/artifacts")),
             sandbox_image=os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local"),
+            session_cookie_secure=os.environ.get("SESSION_COOKIE_SECURE", "").strip().lower()
+            in {"1", "true", "yes"},
             cors_origins=cors_origins,
         )

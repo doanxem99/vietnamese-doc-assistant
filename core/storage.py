@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from uuid import UUID
 
@@ -41,3 +42,11 @@ class FileStorage:
         if target != root and root not in target.parents:
             raise ValueError("Invalid storage path")
         return target
+
+    def delete_workspace(self, workspace_id: UUID) -> None:
+        root = self._root.resolve()
+        target = (root / str(workspace_id)).resolve()
+        if target == root or root not in target.parents:
+            raise ValueError("Invalid storage path")
+        if target.exists():
+            shutil.rmtree(target)

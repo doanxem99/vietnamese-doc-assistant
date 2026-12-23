@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { ChatPanel, type ChatMessage } from "@/components/ChatPanel";
@@ -9,15 +11,20 @@ import {
   askQuestionStream,
   cleanFile,
   createWorkspace,
+  getConversation,
+  listConversations,
   listFiles,
   listWorkspaces,
   retryFile,
   submitFeedback,
   uploadFile,
   type Citation,
+  type Conversation,
+  type ConversationMessage,
   type FileRecord,
   type Workspace,
 } from "@/lib/api";
+import { useCurrentUser } from "@/lib/auth-client";
 
 function makeId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -26,7 +33,22 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function toChatMessage(message: ConversationMessage): ChatMessage {
+  return {
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    citations: message.citations,
+    artifacts: message.artifacts,
+    runId: message.run_id ?? undefined,
+    pending: false,
+    error: null,
+  };
+}
+
 export default function HomePage() {
+  const router = useRouter();
+  const { user, loading: authLoading } = useCurrentUser();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
@@ -34,6 +56,11 @@ export default function HomePage() {
   );
   const [files, setFiles] = useState<FileRecord[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    string | null
+  >(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -50,7 +77,19 @@ export default function HomePage() {
   >(null);
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.replace("/login");
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
     let cancelled = false;
+    if (!user) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    setWorkspacesLoading(true);
     listWorkspaces()
       .then((items) => {
         if (cancelled) {
@@ -76,7 +115,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user]);
 
   const refreshFiles = useCallback(async (workspaceId: string) => {
     try {
@@ -95,6 +134,7 @@ export default function HomePage() {
   useEffect(() => {
     if (!selectedWorkspaceId) {
       setFiles([]);
+      setConversations([]);
       return;
     }
     let cancelled = false;
@@ -127,6 +167,52 @@ export default function HomePage() {
     };
   }, [selectedWorkspaceId]);
 
+  const refreshConversations = useCallback(async (workspaceId: string) => {
+    try {
+      const items = await listConversations(workspaceId);
+      setConversations(items);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không tải được lịch sử trò chuyện.",
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedWorkspaceId) {
+      setConversations([]);
+      setConversationsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setConversationsLoading(true);
+    listConversations(selectedWorkspaceId)
+      .then((items) => {
+        if (!cancelled) {
+          setConversations(items);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSidebarError(
+            error instanceof Error
+              ? error.message
+              : "Không tải được lịch sử trò chuyện.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setConversationsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkspaceId]);
+
   useEffect(() => {
     if (!selectedWorkspaceId) {
       return;
@@ -148,6 +234,7 @@ export default function HomePage() {
       const workspace = await createWorkspace(name);
       setWorkspaces((current) => [...current, workspace]);
       setSelectedWorkspaceId(workspace.id);
+      setSelectedConversationId(null);
       setMessages([]);
       setSelectedCitation(null);
       setSelectedCitationNumber(null);
@@ -240,11 +327,45 @@ export default function HomePage() {
     );
   };
 
+  const handleSelectConversation = async (conversationId: string) => {
+    if (!selectedWorkspaceId || asking) {
+      return;
+    }
+    setSelectedConversationId(conversationId);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    setSidebarError(null);
+    try {
+      const detail = await getConversation(selectedWorkspaceId, conversationId);
+      setMessages(detail.messages.map(toChatMessage));
+    } catch (error: unknown) {
+      setSelectedConversationId(null);
+      setMessages([]);
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không tải được cuộc trò chuyện.",
+      );
+    }
+  };
+
+  const handleNewConversation = () => {
+    if (asking) {
+      return;
+    }
+    setSelectedConversationId(null);
+    setMessages([]);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    setSidebarError(null);
+  };
+
   const handleAsk = async () => {
     const trimmed = question.trim();
     if (!selectedWorkspaceId || asking || !trimmed) {
       return;
     }
+    const workspaceId = selectedWorkspaceId;
     const assistantId = makeId();
     const userMessage: ChatMessage = {
       id: makeId(),
@@ -267,37 +388,44 @@ export default function HomePage() {
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
     try {
-      await askQuestionStream(selectedWorkspaceId, trimmed, {
-        onDelta: (text) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            content: message.content + text,
-          }));
+      await askQuestionStream(
+        workspaceId,
+        trimmed,
+        {
+          onDelta: (text) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              content: message.content + text,
+            }));
+          },
+          onCitations: (citations) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              citations,
+            }));
+          },
+          onArtifacts: (artifacts) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              artifacts,
+            }));
+          },
+          onDone: (payload) => {
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              content: payload.answer || message.content,
+              runId: payload.run_id,
+              pending: false,
+              refusal: payload.refusal,
+              verifierPassed: payload.verifier_passed,
+              error: null,
+            }));
+            setSelectedConversationId(payload.conversation_id);
+          },
         },
-        onCitations: (citations) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            citations,
-          }));
-        },
-        onArtifacts: (artifacts) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            artifacts,
-          }));
-        },
-        onDone: (payload) => {
-          updateAssistant(assistantId, (message) => ({
-            ...message,
-            content: payload.answer || message.content,
-            runId: payload.run_id,
-            pending: false,
-            refusal: payload.refusal,
-            verifierPassed: payload.verifier_passed,
-            error: null,
-          }));
-        },
-      });
+        { conversationId: selectedConversationId },
+      );
+      await refreshConversations(workspaceId);
     } catch (error: unknown) {
       updateAssistant(assistantId, (message) => ({
         ...message,
@@ -307,6 +435,7 @@ export default function HomePage() {
             ? error.message
             : "Không nhận được câu trả lời. Vui lòng thử lại.",
       }));
+      await refreshConversations(workspaceId);
     } finally {
       setAsking(false);
     }
@@ -326,6 +455,16 @@ export default function HomePage() {
 
   const filesReady = files.some((file) => file.status === "ready");
 
+  if (authLoading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bg">
+        <p className="text-sm text-muted" role="status">
+          Đang kiểm tra đăng nhập...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-bg lg:h-screen lg:min-h-0 lg:overflow-hidden">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
@@ -335,9 +474,23 @@ export default function HomePage() {
             Hỏi đáp có trích dẫn cho doanh nghiệp nhỏ
           </p>
         </div>
-        <p className="text-[11px] text-muted">
-          Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+          <span>Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp</span>
+          <nav aria-label="Tài khoản" className="flex items-center gap-2">
+            <Link
+              href="/privacy"
+              className="inline-flex min-h-8 items-center font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            >
+              Dữ liệu
+            </Link>
+            <Link
+              href="/account"
+              className="inline-flex min-h-8 max-w-[12rem] items-center truncate font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            >
+              {user.email}
+            </Link>
+          </nav>
+        </div>
       </header>
 
       <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(240px,280px)_minmax(0,1fr)_minmax(260px,340px)] lg:overflow-hidden">
@@ -347,9 +500,19 @@ export default function HomePage() {
           selectedWorkspaceId={selectedWorkspaceId}
           onSelectWorkspace={(id) => {
             setSelectedWorkspaceId(id);
+            setSelectedConversationId(null);
+            setConversations([]);
             setMessages([]);
           }}
           onCreateWorkspace={handleCreateWorkspace}
+          conversations={conversations}
+          conversationsLoading={conversationsLoading}
+          selectedConversationId={selectedConversationId}
+          historyDisabled={asking}
+          onSelectConversation={(conversationId) => {
+            void handleSelectConversation(conversationId);
+          }}
+          onNewConversation={handleNewConversation}
           files={files}
           filesLoading={filesLoading}
           uploadBusy={uploadBusy}
