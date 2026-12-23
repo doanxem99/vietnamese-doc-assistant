@@ -55,12 +55,14 @@ mypy_path = "."
 
 [[tool.mypy.overrides]]
 module = [
+    "core.export",
     "core.ingestion.ocr",
     "core.ingestion.parsing",
     "core.ingestion.pipeline",
     "evals.data.generate_documents",
     "tests.*",
     "test_eval_questions",
+    "test_export_core",
     "test_generate_documents",
 ]
 disallow_untyped_calls = false
