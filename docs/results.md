@@ -284,8 +284,11 @@ Total cost: 0.0
 - Spreadsheet problems are reported after upload, but clean CSVs are generated
   only after the user confirms cleaning. Original uploads are never modified.
 - Authentication, saved history, deletion, and privacy are implemented (issue #23).
-  The Compose API container does not yet launch sandbox containers; local
-  evaluation runs the sandbox runner on the host with Docker access.
+  Dev and production Compose now wire the API container to the Docker socket and a
+  same-path host `DATA_DIR` for sandbox execution (PR #82); files created by the API
+  container are root-owned on the host.
+- Dev Compose requires `DATA_DIR` to exist on the host (default `/srv/vda/data`);
+  local users must create it or set a writable absolute path in `.env`.
 
 ## Phase 3 model routing dev check (2026-12-23)
 
@@ -314,3 +317,18 @@ Total cost: 0.0
 - This is a single-run dev check, not the held-back test acceptance run. The held-back `test` split was not rerun.
 - The sample workspace was ingested through the worker container so scanned invoices were OCR-searchable; the host evaluation used a copy of the workspace uploads for sandbox file access.
 - Local report: `evals/reports/phase3-routing-dev-final/report.json` (git-ignored).
+
+## Phase 3 local-only acceptance and demo (2026-12-24)
+
+- Owner decision: local only; cloud deployment deferred. No cloud resources, accounts, domains, or costs were created.
+- Tested code state: `e26da18` (after PR #82 wired the Docker sandbox into dev Compose; acceptance/demo ran on that local stack before the docs commit).
+- Scope change: the brief's public-URL acceptance was replaced by local `http://localhost:3000` acceptance at the owner's direction. HTTPS termination, server firewall, and deployed-backup checks were not performed.
+- Local acceptance (fresh synthetic user, 14 synthetic files uploaded, all `Sẵn sàng`): 26/26 checks passed. Answers matched expected results:
+  - q001 "Thời hạn thanh toán ... An Nhiên": `30 ngày`, citation `customer_contract_an_nhien.pdf` page 3; `hy4-flash`, 6,423 tokens, 7.46s.
+  - q016 "Doanh thu tháng nào cao nhất ...": `Tháng 3`, `843.075.000 đồng`, Python code/stdout panel; `deepseek-v4.1-flash`, 9,930 tokens, 15.40s.
+  - q037 "Áp dụng mức chiết khấu ... Bình Minh ... quý 3/2026": `56.214.130 đồng`, citation `customer_contract_binh_minh.pdf` page 2; `deepseek-v4.1-flash`, 23,448 tokens, 25.08s.
+- Exports: DOCX 37,725 bytes (valid document with q001/q037), PDF 1,535,825 bytes (`%PDF-`), XLSX 28,198 bytes (readable `expenses_2026` sheet with header row).
+- Deletion: `/account` deletion signed the user out and returned 401 for `/auth/me`; database rows for the user/workspace were `0`; workspace upload and artifact directories were absent.
+- Demo video self-review: `vda-local-demo.mp4` (local temp folder, not committed), H.264 1280x800, 108.28s, 1,707,314 bytes; sampled frames cover login, 15-file upload state, three answers, citation panel, expanded Python panel, DOCX/PDF export, account deletion, and final signed-out screen with the delete confirmation caption. Cursor samples: 4,000 samples, max jump 27.3 px, zero `(0,0)` samples; no secrets visible.
+- Accuracy check: no paid held-back rerun (owner declined). Recorded phase 2 held-back test accuracy is 100.0% at `910ca10`; recorded phase 3 routing dev accuracy is 100.0% at `88886b7`; local acceptance matched q001/q016/q037 expectations. Different splits mean this is not a strict held-back regression proof.
+- Details and evidence: `docs/impl/2026-12-24-issue-28-local-acceptance.md` and `docs/impl/2026-12-24-local-compose-sandbox.md`.

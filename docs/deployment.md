@@ -1,5 +1,7 @@
 # Production deployment
 
+**Status (2026-12-24):** the owner deferred cloud deployment; no cloud resources, accounts, domains, or costs were created. Production Compose, Caddy config, backup/restore, and the production API image were validated locally. A live public deployment remains pending if the owner later approves a provider, server, domain, and cost.
+
 Production runs one Docker Compose stack (`docker-compose.prod.yml`) on a single Linux server. Caddy terminates HTTPS for one public domain and routes API paths to FastAPI and everything else to Next.js. PostgreSQL and Redis stay on the internal Compose network; a backup container writes daily custom-format database dumps to the host backup directory.
 
 ## Prerequisites

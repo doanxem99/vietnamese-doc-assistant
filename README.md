@@ -84,7 +84,7 @@ docker build -f infra/Dockerfile.sandbox -t vda-sandbox:local .
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-Actual cloud provisioning/deployment requires explicit owner approval of provider, server account, domain, and cost.
+Owner deferred cloud provisioning and deployment on 2026-12-24. Local-only phase 3 acceptance and the demo passed on `http://localhost:3000`; see `docs/results.md` and `docs/impl/2026-12-24-issue-28-local-acceptance.md`. The production compose stack remains validated locally only; no public URL, live HTTPS certificate, or deployed backup job exists.
 
 ## Development
 
