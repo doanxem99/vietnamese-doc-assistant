@@ -39,7 +39,7 @@ Exports: DOCX 37,725 bytes (valid document containing q001/q037 answers), PDF 1,
 Demo video self-review (`C:\Windows\Temp\opencode\vda-demo\vda-local-demo.mp4`):
 
 - ffprobe: H.264, 1280x800, 25 fps, 108.28 s, 1,707,314 bytes.
-- Frames checked across login, 15-file upload state, q001 answer + citation panel, q016 output + expanded Python panel, q037 answer + citation panel, DOCX/PDF export controls, account deletion, final signed-out login screen with "Đã xóa toàn bộ dữ liệu và đăng xuất".
+- Frames checked across login, the 14 sample files plus one additional demo upload (`demo_upload_2026.csv`, 15 total), q001 answer + citation panel, q016 output + expanded Python panel, q037 answer + citation panel, DOCX/PDF export controls, account deletion, final signed-out login screen with "Đã xóa toàn bộ dữ liệu và đăng xuất".
 - Cursor samples: 4,000 samples; max per-frame jump 27.3 px (under 40 px guideline); zero `(0,0)` samples.
 - Privacy: synthetic account/data only; password field masked; no API key, token, or unrelated window visible.
 - Location noted in issue #28 and run in `C:\Windows\Temp\opencode\vda-demo`; not committed to the repository.
