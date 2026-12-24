@@ -43,11 +43,14 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       DATABASE_URL: ${DATABASE_URL:-postgresql://app:app@db:5432/vietnamese_doc_assistant}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      UPLOAD_DIR: /data/uploads
+      UPLOAD_DIR: ${DATA_DIR:-/srv/vda/data}/uploads
+      ARTIFACT_ROOT: ${DATA_DIR:-/srv/vda/data}/artifacts
+      SANDBOX_IMAGE: vda-sandbox:local
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       EVAL_REPORTS_DIR: ${EVAL_REPORTS_DIR:-/app/evals/reports}
     volumes:
-      - uploads:/data/uploads
+      - ${DATA_DIR:-/srv/vda/data}:${DATA_DIR:-/srv/vda/data}
+      - /var/run/docker.sock:/var/run/docker.sock
       - ./evals/reports:/app/evals/reports:ro
     depends_on:
       db:
@@ -79,9 +82,9 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       DATABASE_URL: ${DATABASE_URL:-postgresql://app:app@db:5432/vietnamese_doc_assistant}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      UPLOAD_DIR: /data/uploads
+      UPLOAD_DIR: ${DATA_DIR:-/srv/vda/data}/uploads
     volumes:
-      - uploads:/data/uploads
+      - ${DATA_DIR:-/srv/vda/data}:${DATA_DIR:-/srv/vda/data}
     depends_on:
       db:
         condition: service_healthy
@@ -128,4 +131,3 @@ services:
 
 volumes:
   pgdata:
-  uploads:

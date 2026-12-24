@@ -46,7 +46,7 @@ Hand-written tool-calling loop with temperature 0, at most 12 tool calls, 2 `sea
 
 ## Sandbox
 
-Each `run_python` call launches a fresh container with no network, read-only root, non-root uid 10001, read-only `/data` with original workspace filenames, writable `/output`, CPU/memory/pids limits, 30-second timeout, stdout truncation to 1,200 chars, and cleanup after completion or timeout.
+Each `run_python` call launches a fresh container with no network, read-only root, non-root uid 10001, read-only `/data` with original workspace filenames, writable `/output`, CPU/memory/pids limits, 30-second timeout, stdout truncation to 1,200 chars, and cleanup after completion or timeout. Both dev and production Compose mount the Docker socket and host-visible `DATA_DIR` at the same path so the API container can launch sandbox containers with readable workspace files.
 
 ## Export
 
@@ -84,7 +84,9 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - Uploads are limited to 20 MB and four extensions with basic signature checks.
 - Uploaded file text is treated as data; agent system prompt forbids following instructions found in files.
 - Public `/privacy` page names local upload/artifact volumes, PostgreSQL/pgvector, and OpenCode Go model settings; `/account` requires a second confirmation before deleting all owned data.
-- The API container does not yet run sandbox containers in Docker Compose; local evaluation runs the sandbox runner on the host with Docker access. Deployment wiring is tracked in phase 3.
+- Dev and production Compose wire API containers to the Docker socket and a same-path host `DATA_DIR` for sandbox execution; sandbox containers stay network-isolated, read-only, non-root, and resource-limited.
+- Mounting `/var/run/docker.sock` gives the API container root-equivalent access to the host Docker daemon. Restrict the Docker socket and host access to a trusted local machine or the dedicated production server.
+- The API container runs as root, so uploads and artifacts created under the host `DATA_DIR` are root-owned on the host.
 
 ## Evaluation
 
