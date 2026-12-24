@@ -31,7 +31,7 @@ Each completed answer shows token count, cost, elapsed seconds, and the routing 
    docker compose up -d --build
    ```
 
-   The API container mounts the Docker socket and `DATA_DIR` at the same host path so `run_python` sandbox containers can read uploaded files and write artifacts.
+   The API container mounts the Docker socket and `DATA_DIR` at the same host path so `run_python` sandbox containers can read uploaded files and write artifacts. Mounting the Docker socket gives the API container root-equivalent control of the host Docker daemon; run it only on a trusted local machine or the dedicated production server. The API runs as root in the container, so files it creates under `DATA_DIR` are root-owned on the host; delete them with `sudo` or through the app's account deletion.
 
 3. Load the synthetic sample workspace with one command:
 

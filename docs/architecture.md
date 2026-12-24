@@ -85,6 +85,8 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - Uploaded file text is treated as data; agent system prompt forbids following instructions found in files.
 - Public `/privacy` page names local upload/artifact volumes, PostgreSQL/pgvector, and OpenCode Go model settings; `/account` requires a second confirmation before deleting all owned data.
 - Dev and production Compose wire API containers to the Docker socket and a same-path host `DATA_DIR` for sandbox execution; sandbox containers stay network-isolated, read-only, non-root, and resource-limited.
+- Mounting `/var/run/docker.sock` gives the API container root-equivalent access to the host Docker daemon. Restrict the Docker socket and host access to a trusted local machine or the dedicated production server.
+- The API container runs as root, so uploads and artifacts created under the host `DATA_DIR` are root-owned on the host.
 
 ## Evaluation
 

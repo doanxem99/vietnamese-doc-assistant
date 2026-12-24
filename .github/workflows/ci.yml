@@ -68,8 +68,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OPENCODE_API_KEY: test-key
+      DATA_DIR: /tmp/vda-data
     steps:
       - uses: actions/checkout@v4
+      - run: mkdir -p "$DATA_DIR/uploads" "$DATA_DIR/artifacts"
       - run: docker compose config
       - run: docker compose build
       - run: docker compose up -d --wait

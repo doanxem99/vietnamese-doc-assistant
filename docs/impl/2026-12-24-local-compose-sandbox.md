@@ -17,10 +17,9 @@
 
 ## Verification
 
-- `pytest -q tests/test_production_compose.py` passed (3 tests).
-- `ruff check` and `ruff format --check` passed on the test file.
-- `docker compose --env-file .env.example config --quiet` and production compose config pass.
-- Full suite run against temporary PostgreSQL/Redis containers: see final notes.
+- Cross-model review P1 (CI compose job missing data dir) fixed by mounting `/tmp/vda-data` in `.github/workflows/ci.yml` and creating uploads/artifacts before `docker compose config`. P2 Docker-socket and root-owned-file risks documented in README/architecture; P3 worker-no-socket and `.env.example` default assertions added.
+- Full suite run against temporary PostgreSQL/Redis containers with hardcoded test URLs temporarily pointed at those containers: 196 passed, 1 skipped.
+- `ruff check`, `ruff format --check`, `mypy apps core evals tests` passed; fake-provider smoke 100%; dev and prod compose config pass.
 
 ## Accepted Risks and Shortcuts
 

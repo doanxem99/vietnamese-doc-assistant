@@ -50,7 +50,9 @@ def test_dev_compose_wires_docker_sandbox_and_shared_data_dir() -> None:
     assert f"UPLOAD_DIR: {data_dir}/uploads" in compose
     assert f"ARTIFACT_ROOT: {data_dir}/artifacts" in compose
     assert "\n  uploads:\n" not in compose
-    assert "DATA_DIR=" in env_example
+    assert "DATA_DIR=/srv/vda/data" in env_example
+    worker_block = compose.split("\n  worker:", 1)[1].split("\n  web:", 1)[0]
+    assert "docker.sock" not in worker_block
 
 
 def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -> None:
