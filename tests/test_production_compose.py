@@ -37,6 +37,22 @@ def test_production_compose_and_proxy_files_cover_required_services() -> None:
         assert key in env_example
 
 
+def test_dev_compose_wires_docker_sandbox_and_shared_data_dir() -> None:
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    api_dockerfile = (ROOT / "infra" / "Dockerfile.api").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "docker-cli" in api_dockerfile
+    assert "/var/run/docker.sock:/var/run/docker.sock" in compose
+    assert "SANDBOX_IMAGE: vda-sandbox:local" in compose
+    data_dir = "${DATA_DIR:-/srv/vda/data}"
+    assert f"- {data_dir}:{data_dir}" in compose
+    assert f"UPLOAD_DIR: {data_dir}/uploads" in compose
+    assert f"ARTIFACT_ROOT: {data_dir}/artifacts" in compose
+    assert "\n  uploads:\n" not in compose
+    assert "DATA_DIR=" in env_example
+
+
 def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
