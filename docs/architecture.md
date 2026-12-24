@@ -73,7 +73,7 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - `infra/Caddyfile` routes `/auth/*`, `/workspaces/*`, `/admin/*`, `/health`, `/docs*`, and `/openapi.json` to the API and other paths to the web app for one `${DOMAIN}`; Caddy obtains automatic HTTPS certificates.
 - `infra/Dockerfile.api.prod` installs Docker CLI; the API mounts `/var/run/docker.sock` and the absolute `DATA_DIR` at the same path as the host so sandbox bind mounts resolve. `infra/Dockerfile.web` accepts `NEXT_PUBLIC_API_URL` at build time.
 - `infra/backup.sh` writes daily custom-format PostgreSQL dumps to `BACKUP_DIR`, keeps `BACKUP_RETENTION_DAYS`, and documents `pg_restore`; see `docs/deployment.md` for prerequisites, verification, backup/restore, and rollback.
-- Actual cloud deployment is pending explicit owner approval of provider/account/domain/cost.
+- Cloud deployment was deferred by owner decision on 2026-12-24: no cloud resources were created, and live public URL, HTTPS certificate, and deployed backup checks remain unverified. Local-only acceptance and demo ran on `http://localhost:3000` after PR #82 wired the Docker sandbox into dev Compose.
 
 ## Security notes
 

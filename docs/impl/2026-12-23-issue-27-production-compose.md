@@ -45,7 +45,7 @@
 - Created `docker-compose.prod.yml` (caddy/web/api/worker/db/redis/backup), `infra/Caddyfile` (one domain, API path routing, automatic HTTPS), `infra/Dockerfile.api.prod` (installs `docker-cli`, socket + same-path data mount for sandbox), `infra/Dockerfile.backup` + `infra/backup.sh` (daily pg_dump custom format, temp+mv, retention, `once` mode), `.env.prod.example`, `docs/deployment.md`; modified `infra/Dockerfile.web` to accept `NEXT_PUBLIC_API_URL` build arg and `.gitignore` to track `.env.prod.example`.
 - Verified: `docker compose -f docker-compose.prod.yml --env-file .env.prod.example config --quiet` pass; Caddy validate returned `Valid configuration`; `tests/test_production_compose.py` 2 passed (compose/routes/backup script with fake pg_dump); actual temporary PostgreSQL container backup produced a custom `.dump`, `pg_restore` restored row `backup-ok`; `docker build -f infra/Dockerfile.api.prod` succeeded with Docker CLI installed.
 - Full local verification: ruff check/format pass (141 files), mypy pass (94 source files), `pytest -q` **195 passed, 1 skipped**, fake-provider smoke 100%, dev and prod compose config pass.
-- **Deployment pending owner approval/inputs:** cloud provider, server account/SSH access, domain/DNS, and cost approval are required before provisioning or deploying to a public URL. No cloud resources were created.
+- **Deployment deferred by owner (2026-12-24):** cloud provider, server account/SSH access, domain/DNS, and cost approval were not provided; the owner chose local-only completion. No cloud resources were created. Local-only acceptance and demo were completed under #28.
 
 ## Accepted Risks and Shortcuts
 
