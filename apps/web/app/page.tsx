@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ChatPanel, type ChatMessage } from "@/components/ChatPanel";
 import { CitationPanel } from "@/components/CitationPanel";
@@ -32,11 +32,75 @@ import {
 } from "@/lib/api";
 import { useCurrentUser } from "@/lib/auth-client";
 
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([".pdf", ".docx", ".xlsx", ".csv"]);
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const WORKSPACE_QUERY_PARAM = "workspace";
+const CONVERSATION_QUERY_PARAM = "conversation";
+
 function makeId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function validateUploadFile(file: File): string | null {
+  const dotIndex = file.name.lastIndexOf(".");
+  const extension =
+    dotIndex >= 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+  if (!ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
+    return "định dạng không được hỗ trợ (chỉ nhận PDF, DOCX, XLSX, CSV)";
+  }
+  if (file.size === 0) {
+    return "tệp rỗng";
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return "vượt quá 20 MB";
+  }
+  return null;
+}
+
+function readInitialSelection(): {
+  workspaceId: string | null;
+  conversationId: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { workspaceId: null, conversationId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    workspaceId: params.get(WORKSPACE_QUERY_PARAM),
+    conversationId: params.get(CONVERSATION_QUERY_PARAM),
+  };
+}
+
+function syncSelectionUrl(
+  workspaceId: string | null,
+  conversationId: string | null,
+): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  if (workspaceId) {
+    url.searchParams.set(WORKSPACE_QUERY_PARAM, workspaceId);
+  } else {
+    url.searchParams.delete(WORKSPACE_QUERY_PARAM);
+  }
+  if (workspaceId && conversationId) {
+    url.searchParams.set(CONVERSATION_QUERY_PARAM, conversationId);
+  } else {
+    url.searchParams.delete(CONVERSATION_QUERY_PARAM);
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next !== current) {
+    window.history.replaceState(window.history.state, "", next);
+  }
 }
 
 function toChatMessage(message: ConversationMessage): ChatMessage {
@@ -98,6 +162,52 @@ export default function HomePage() {
   const [selectedCitationNumber, setSelectedCitationNumber] = useState<
     number | null
   >(null);
+  const [selectionInitialized, setSelectionInitialized] = useState(false);
+  const selectedWorkspaceIdRef = useRef<string | null>(null);
+  const conversationRequestRef = useRef(0);
+  const askAbortRef = useRef<AbortController | null>(null);
+
+  const setSelectedWorkspace = useCallback((workspaceId: string | null) => {
+    selectedWorkspaceIdRef.current = workspaceId;
+    setSelectedWorkspaceId(workspaceId);
+  }, []);
+
+  const abortActiveAnswer = useCallback(() => {
+    const controller = askAbortRef.current;
+    askAbortRef.current = null;
+    if (controller) {
+      controller.abort();
+    }
+    setAsking(false);
+  }, []);
+
+  const loadConversation = useCallback(
+    async (workspaceId: string, conversationId: string) => {
+      const requestId = conversationRequestRef.current + 1;
+      conversationRequestRef.current = requestId;
+      try {
+        const detail = await getConversation(workspaceId, conversationId);
+        if (
+          conversationRequestRef.current !== requestId ||
+          selectedWorkspaceIdRef.current !== workspaceId
+        ) {
+          return;
+        }
+        setMessages(detail.messages.map(toChatMessage));
+      } catch (error: unknown) {
+        if (
+          conversationRequestRef.current !== requestId ||
+          selectedWorkspaceIdRef.current !== workspaceId
+        ) {
+          return;
+        }
+        setSelectedConversationId(null);
+        setMessages([]);
+        setSidebarError(errorMessage(error, "Không tải được cuộc trò chuyện."));
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -106,12 +216,19 @@ export default function HomePage() {
   }, [authLoading, user, router]);
 
   useEffect(() => {
+    return () => {
+      askAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     if (!user) {
       return () => {
         cancelled = true;
       };
     }
+    setSelectionInitialized(false);
     setWorkspacesLoading(true);
     listWorkspaces()
       .then((items) => {
@@ -119,14 +236,31 @@ export default function HomePage() {
           return;
         }
         setWorkspaces(items);
-        setSelectedWorkspaceId(items[0]?.id ?? null);
+        const urlSelection = readInitialSelection();
+        const requestedWorkspace = urlSelection.workspaceId
+          ? items.find((item) => item.id === urlSelection.workspaceId)
+          : undefined;
+        const workspaceId = requestedWorkspace?.id ?? items[0]?.id ?? null;
+        setSelectedWorkspace(workspaceId);
+        setSelectedConversationId(null);
+        setConversations([]);
+        setFiles([]);
+        setMessages([]);
+        setSelectedCitation(null);
+        setSelectedCitationNumber(null);
+        if (requestedWorkspace && urlSelection.conversationId) {
+          setSelectedConversationId(urlSelection.conversationId);
+          void loadConversation(
+            requestedWorkspace.id,
+            urlSelection.conversationId,
+          );
+        }
+        setSelectionInitialized(true);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
           setSidebarError(
-            error instanceof Error
-              ? error.message
-              : "Không tải được không gian làm việc.",
+            errorMessage(error, "Không tải được không gian làm việc."),
           );
         }
       })
@@ -138,19 +272,27 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [loadConversation, setSelectedWorkspace, user]);
+
+  useEffect(() => {
+    if (!selectionInitialized || !user) {
+      return;
+    }
+    syncSelectionUrl(selectedWorkspaceId, selectedConversationId);
+  }, [selectedConversationId, selectedWorkspaceId, selectionInitialized, user]);
 
   const refreshFiles = useCallback(async (workspaceId: string) => {
     try {
       const items = await listFiles(workspaceId);
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setFiles(items);
-      setSidebarError(null);
     } catch (error: unknown) {
-      setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không tải được danh sách tệp.",
-      );
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
+      setSidebarError(errorMessage(error, "Không tải được danh sách tệp."));
     }
   }, []);
 
@@ -166,18 +308,19 @@ export default function HomePage() {
     setSelectedCitationNumber(null);
     listFiles(selectedWorkspaceId)
       .then((items) => {
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          selectedWorkspaceIdRef.current === selectedWorkspaceId
+        ) {
           setFiles(items);
-          setSidebarError(null);
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
-          setSidebarError(
-            error instanceof Error
-              ? error.message
-              : "Không tải được danh sách tệp.",
-          );
+        if (
+          !cancelled &&
+          selectedWorkspaceIdRef.current === selectedWorkspaceId
+        ) {
+          setSidebarError(errorMessage(error, "Không tải được danh sách tệp."));
         }
       })
       .finally(() => {
@@ -193,12 +336,16 @@ export default function HomePage() {
   const refreshConversations = useCallback(async (workspaceId: string) => {
     try {
       const items = await listConversations(workspaceId);
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setConversations(items);
     } catch (error: unknown) {
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không tải được lịch sử trò chuyện.",
+        errorMessage(error, "Không tải được lịch sử trò chuyện."),
       );
     }
   }, []);
@@ -213,16 +360,20 @@ export default function HomePage() {
     setConversationsLoading(true);
     listConversations(selectedWorkspaceId)
       .then((items) => {
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          selectedWorkspaceIdRef.current === selectedWorkspaceId
+        ) {
           setConversations(items);
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          selectedWorkspaceIdRef.current === selectedWorkspaceId
+        ) {
           setSidebarError(
-            error instanceof Error
-              ? error.message
-              : "Không tải được lịch sử trò chuyện.",
+            errorMessage(error, "Không tải được lịch sử trò chuyện."),
           );
         }
       })
@@ -256,31 +407,47 @@ export default function HomePage() {
     try {
       const workspace = await createWorkspace(name);
       setWorkspaces((current) => [...current, workspace]);
-      setSelectedWorkspaceId(workspace.id);
+      abortActiveAnswer();
+      conversationRequestRef.current += 1;
+      setSelectedWorkspace(workspace.id);
       setSelectedConversationId(null);
+      setConversations([]);
+      setFiles([]);
       setMessages([]);
       setSelectedCitation(null);
       setSelectedCitationNumber(null);
+      setExportError(null);
       setSidebarError(null);
     } catch (error: unknown) {
       setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không tạo được không gian làm việc.",
+        errorMessage(error, "Không tạo được không gian làm việc."),
       );
     }
   };
 
   const handleUpload = async (selectedFiles: FileList) => {
-    if (!selectedWorkspaceId || uploadBusy) {
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId || uploadBusy) {
+      return;
+    }
+    const filesToUpload = Array.from(selectedFiles);
+    if (filesToUpload.length === 0) {
       return;
     }
     setUploadBusy(true);
     setSidebarError(null);
+    const failures: string[] = [];
+    let uploaded = 0;
     try {
-      for (const file of Array.from(selectedFiles)) {
+      for (const file of filesToUpload) {
+        const validationError = validateUploadFile(file);
+        if (validationError) {
+          failures.push(`${file.name}: ${validationError}`);
+          continue;
+        }
         try {
-          await uploadFile(selectedWorkspaceId, file);
+          await uploadFile(workspaceId, file);
+          uploaded += 1;
         } catch (error: unknown) {
           if (error instanceof ApiError && error.status === 409) {
             if (
@@ -288,19 +455,36 @@ export default function HomePage() {
                 `Tệp "${file.name}" đã tồn tại. Thay bằng bản mới?`,
               )
             ) {
-              await uploadFile(selectedWorkspaceId, file, { replace: true });
+              try {
+                await uploadFile(workspaceId, file, { replace: true });
+                uploaded += 1;
+              } catch (replaceError: unknown) {
+                failures.push(
+                  `${file.name}: ${errorMessage(replaceError, "không tải được tệp")}`,
+                );
+              }
+            } else {
+              failures.push(`${file.name}: không thay thế tệp đã có`);
             }
             continue;
           }
-          throw error;
+          failures.push(
+            `${file.name}: ${errorMessage(error, "không tải được tệp")}`,
+          );
         }
       }
-      await refreshFiles(selectedWorkspaceId);
-    } catch (error: unknown) {
-      setSidebarError(
-        error instanceof Error ? error.message : "Không tải được tệp lên.",
-      );
-      await refreshFiles(selectedWorkspaceId);
+      await refreshFiles(workspaceId);
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
+      if (failures.length > 0) {
+        setSidebarError(
+          [
+            `Đã tải ${uploaded}/${filesToUpload.length} tệp.`,
+            ...failures.map((failure) => `- ${failure}`),
+          ].join("\n"),
+        );
+      }
     } finally {
       setUploadBusy(false);
     }
@@ -321,48 +505,55 @@ export default function HomePage() {
   };
 
   const handleDeleteConversation = async (conversationId: string) => {
-    if (!selectedWorkspaceId || !window.confirm("Xóa cuộc trò chuyện này?")) {
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId || !window.confirm("Xóa cuộc trò chuyện này?")) {
       return;
     }
     try {
-      await deleteConversation(selectedWorkspaceId, conversationId);
+      await deleteConversation(workspaceId, conversationId);
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       if (selectedConversationId === conversationId) {
+        conversationRequestRef.current += 1;
         setSelectedConversationId(null);
         setMessages([]);
       }
-      await refreshConversations(selectedWorkspaceId);
+      await refreshConversations(workspaceId);
     } catch (error: unknown) {
-      setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không thể xóa cuộc trò chuyện.",
-      );
+      if (selectedWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
+      setSidebarError(errorMessage(error, "Không thể xóa cuộc trò chuyện."));
     }
   };
 
   const handleDeleteWorkspace = async () => {
+    const workspaceId = selectedWorkspaceIdRef.current;
     if (
-      !selectedWorkspaceId ||
+      !workspaceId ||
       !window.confirm("Xóa không gian làm việc và toàn bộ dữ liệu bên trong?")
     ) {
       return;
     }
+    abortActiveAnswer();
+    conversationRequestRef.current += 1;
     try {
-      await deleteWorkspace(selectedWorkspaceId);
+      await deleteWorkspace(workspaceId);
       const items = await listWorkspaces();
       setWorkspaces(items);
-      setSelectedWorkspaceId(items[0]?.id ?? null);
+      setSelectedWorkspace(items[0]?.id ?? null);
       setSelectedConversationId(null);
       setFiles([]);
       setConversations([]);
       setMessages([]);
       setSelectedCitation(null);
       setSelectedCitationNumber(null);
+      setExportError(null);
+      setSidebarError(null);
     } catch (error: unknown) {
       setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không thể xóa không gian làm việc.",
+        errorMessage(error, "Không thể xóa không gian làm việc."),
       );
     }
   };
@@ -463,8 +654,9 @@ export default function HomePage() {
     );
   };
 
-  const handleSelectConversation = async (conversationId: string) => {
-    if (!selectedWorkspaceId || asking) {
+  const handleSelectConversation = (conversationId: string) => {
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId || asking) {
       return;
     }
     setSelectedConversationId(conversationId);
@@ -472,25 +664,32 @@ export default function HomePage() {
     setSelectedCitationNumber(null);
     setExportError(null);
     setSidebarError(null);
-    try {
-      const detail = await getConversation(selectedWorkspaceId, conversationId);
-      setMessages(detail.messages.map(toChatMessage));
-    } catch (error: unknown) {
-      setSelectedConversationId(null);
-      setMessages([]);
-      setSidebarError(
-        error instanceof Error
-          ? error.message
-          : "Không tải được cuộc trò chuyện.",
-      );
-    }
+    void loadConversation(workspaceId, conversationId);
   };
 
   const handleNewConversation = () => {
     if (asking) {
       return;
     }
+    conversationRequestRef.current += 1;
     setSelectedConversationId(null);
+    setMessages([]);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    setExportError(null);
+    setSidebarError(null);
+  };
+
+  const handleSelectWorkspace = (workspaceId: string) => {
+    if (!workspaceId || selectedWorkspaceIdRef.current === workspaceId) {
+      return;
+    }
+    abortActiveAnswer();
+    conversationRequestRef.current += 1;
+    setSelectedWorkspace(workspaceId);
+    setSelectedConversationId(null);
+    setConversations([]);
+    setFiles([]);
     setMessages([]);
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
@@ -500,10 +699,15 @@ export default function HomePage() {
 
   const handleAsk = async () => {
     const trimmed = question.trim();
-    if (!selectedWorkspaceId || asking || !trimmed) {
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId || asking || !trimmed) {
       return;
     }
-    const workspaceId = selectedWorkspaceId;
+    const controller = new AbortController();
+    askAbortRef.current = controller;
+    const isActive = () =>
+      !controller.signal.aborted &&
+      selectedWorkspaceIdRef.current === workspaceId;
     const assistantId = makeId();
     const userMessage: ChatMessage = {
       id: makeId(),
@@ -531,24 +735,36 @@ export default function HomePage() {
         trimmed,
         {
           onDelta: (text) => {
+            if (!isActive()) {
+              return;
+            }
             updateAssistant(assistantId, (message) => ({
               ...message,
               content: message.content + text,
             }));
           },
           onCitations: (citations) => {
+            if (!isActive()) {
+              return;
+            }
             updateAssistant(assistantId, (message) => ({
               ...message,
               citations,
             }));
           },
           onArtifacts: (artifacts) => {
+            if (!isActive()) {
+              return;
+            }
             updateAssistant(assistantId, (message) => ({
               ...message,
               artifacts,
             }));
           },
           onDone: (payload) => {
+            if (!isActive()) {
+              return;
+            }
             updateAssistant(assistantId, (message) => ({
               ...message,
               content: payload.answer || message.content,
@@ -569,21 +785,26 @@ export default function HomePage() {
             setSelectedConversationId(payload.conversation_id);
           },
         },
-        { conversationId: selectedConversationId },
+        { conversationId: selectedConversationId, signal: controller.signal },
       );
       await refreshConversations(workspaceId);
     } catch (error: unknown) {
-      updateAssistant(assistantId, (message) => ({
-        ...message,
-        pending: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Không nhận được câu trả lời. Vui lòng thử lại.",
-      }));
-      await refreshConversations(workspaceId);
+      if (isActive()) {
+        updateAssistant(assistantId, (message) => ({
+          ...message,
+          pending: false,
+          error: errorMessage(
+            error,
+            "Không nhận được câu trả lời. Vui lòng thử lại.",
+          ),
+        }));
+        await refreshConversations(workspaceId);
+      }
     } finally {
-      setAsking(false);
+      if (askAbortRef.current === controller) {
+        askAbortRef.current = null;
+        setAsking(false);
+      }
     }
   };
 
@@ -652,12 +873,7 @@ export default function HomePage() {
           workspaces={workspaces}
           workspacesLoading={workspacesLoading}
           selectedWorkspaceId={selectedWorkspaceId}
-          onSelectWorkspace={(id) => {
-            setSelectedWorkspaceId(id);
-            setSelectedConversationId(null);
-            setConversations([]);
-            setMessages([]);
-          }}
+          onSelectWorkspace={handleSelectWorkspace}
           onCreateWorkspace={handleCreateWorkspace}
           conversations={conversations}
           conversationsLoading={conversationsLoading}

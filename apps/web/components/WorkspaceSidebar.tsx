@@ -227,7 +227,7 @@ export function WorkspaceSidebar({
         {error ? (
           <p
             role="alert"
-            className="mt-2 rounded-md bg-danger-bg px-2 py-1.5 text-xs text-danger-ink"
+            className="mt-2 rounded-md bg-danger-bg px-2 py-1.5 text-xs whitespace-pre-line text-danger-ink"
           >
             {error}
           </p>

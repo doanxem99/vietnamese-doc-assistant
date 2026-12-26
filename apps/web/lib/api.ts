@@ -469,7 +469,10 @@ export async function askQuestionStream(
       }),
       signal: options?.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
     throw new Error("Không kết nối được API. Kiểm tra máy chủ rồi thử lại.");
   }
   if (!response.ok) {
