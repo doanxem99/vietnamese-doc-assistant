@@ -50,3 +50,18 @@ class FileStorage:
             raise ValueError("Invalid storage path")
         if target.exists():
             shutil.rmtree(target)
+
+    def delete_relative(self, relative_path: str) -> None:
+        root = self._root.resolve()
+        target = self.resolve(relative_path)
+        if target == root or target.is_dir():
+            raise ValueError("Invalid file path")
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        parent = target.parent
+        while parent != root and root in parent.parents:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent

@@ -75,12 +75,13 @@ def _resolve_file(
         file_uuid = None
     if file_uuid is not None:
         record = get_file(conn, workspace_id=workspace_uuid, file_id=file_uuid)
-        if record is not None:
+        if record is not None and record.status == "ready":
             return record
+        raise ToolError(f"Không tìm thấy tệp: {file}")
     row = conn.execute(
         f"SELECT {FILE_COLUMNS} FROM files "
-        "WHERE workspace_id = %s AND original_name = %s "
-        "ORDER BY created_at, id LIMIT 1",
+        "WHERE workspace_id = %s AND original_name = %s AND status = 'ready' "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
         (workspace_uuid, file),
     ).fetchone()
     if row is None:

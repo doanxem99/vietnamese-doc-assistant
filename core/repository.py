@@ -257,6 +257,71 @@ def add_message(
     return ConversationMessage.model_validate(row)
 
 
+def find_file_by_name(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    original_name: str,
+) -> FileRecord | None:
+    row = conn.execute(
+        f"SELECT {FILE_COLUMNS} FROM files "
+        "WHERE workspace_id = %s AND original_name = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (_as_uuid(workspace_id), original_name),
+    ).fetchone()
+    return _file_from_row(row)
+
+
+def delete_file_record(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+) -> bool:
+    row = conn.execute(
+        "DELETE FROM files WHERE id = %s AND workspace_id = %s RETURNING id",
+        (_as_uuid(file_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return row is not None
+
+
+def delete_conversation_record(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    conversation_id: UUID | str,
+) -> list[UUID] | None:
+    workspace_uuid = _as_uuid(workspace_id)
+    conversation_uuid = _as_uuid(conversation_id)
+    rows = conn.execute(
+        "SELECT id FROM run_logs WHERE workspace_id = %s AND conversation_id = %s",
+        (workspace_uuid, conversation_uuid),
+    ).fetchall()
+    run_ids = [row["id"] for row in rows]
+    conn.execute(
+        "DELETE FROM run_logs WHERE workspace_id = %s AND conversation_id = %s",
+        (workspace_uuid, conversation_uuid),
+    )
+    row = conn.execute(
+        "DELETE FROM conversations WHERE id = %s AND workspace_id = %s RETURNING id",
+        (conversation_uuid, workspace_uuid),
+    ).fetchone()
+    return run_ids if row is not None else None
+
+
+def delete_workspace_for_user(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    user_id: UUID,
+) -> bool:
+    row = conn.execute(
+        "DELETE FROM workspaces WHERE id = %s AND owner_user_id = %s RETURNING id",
+        (_as_uuid(workspace_id), user_id),
+    ).fetchone()
+    return row is not None
+
+
 def list_messages(
     conn: psycopg.Connection[Any],
     *,

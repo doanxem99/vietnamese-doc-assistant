@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import shutil
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -10,7 +12,16 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
@@ -51,6 +62,10 @@ from core.repository import (
     add_message,
     create_conversation,
     create_file,
+    delete_conversation_record,
+    delete_file_record,
+    delete_workspace_for_user,
+    find_file_by_name,
     get_conversation,
     get_file,
     get_run_log,
@@ -345,13 +360,21 @@ def upload_file_endpoint(
     queue: Annotated[JobQueue, Depends(get_queue)],
     settings: Annotated[Settings, Depends(get_settings)],
     file: Annotated[UploadFile, File(...)],
+    replace: Annotated[bool, Form()] = False,
 ) -> FileRecord:
     _require_workspace(db, workspace_id, current_user.id)
 
-    original_name = Path(file.filename or "").name
+    original_name = unicodedata.normalize("NFC", Path(file.filename or "").name)
     extension = Path(original_name).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=INVALID_TYPE_ERROR)
+
+    existing = find_file_by_name(db, workspace_id=workspace_id, original_name=original_name)
+    if existing is not None and not replace:
+        raise HTTPException(
+            status_code=409,
+            detail="Tệp cùng tên đã tồn tại. Thay bằng bản mới?",
+        )
 
     content = _read_upload(file, settings.max_upload_bytes)
     _validate_signature(extension, content)
@@ -387,7 +410,32 @@ def upload_file_endpoint(
         db.commit()
         raise HTTPException(status_code=503, detail=QUEUE_ERROR) from exc
 
+    if existing is not None:
+        old_paths = _file_asset_paths(existing)
+        delete_file_record(db, workspace_id=workspace_id, file_id=existing.id)
+        db.commit()
+        for relative_path in old_paths:
+            try:
+                storage.delete_relative(relative_path)
+            except (OSError, ValueError):
+                logger.exception("Failed to remove replaced file asset %s", relative_path)
+
     return record
+
+
+def _file_asset_paths(record: FileRecord) -> list[str]:
+    paths = [record.storage_path]
+    profile = record.profile if isinstance(record.profile, dict) else None
+    raw_sheets = profile.get("sheets") if profile is not None else None
+    if isinstance(raw_sheets, list):
+        for sheet in raw_sheets:
+            if not isinstance(sheet, dict):
+                continue
+            for key in ("clean_csv_path", "table_csv_path"):
+                raw_path = sheet.get(key)
+                if isinstance(raw_path, str) and raw_path and raw_path not in paths:
+                    paths.append(raw_path)
+    return paths
 
 
 @router.get("/{workspace_id}/files", response_model=list[FileRecord])
@@ -795,6 +843,93 @@ def ask_question_endpoint(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_workspace_endpoint(
+    workspace_id: UUID,
+    current_user: CurrentUser,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    if get_workspace_for_user(db, workspace_id, current_user.id) is None:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    deleted = delete_workspace_for_user(
+        db,
+        workspace_id=workspace_id,
+        user_id=current_user.id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+    try:
+        FileStorage(settings.upload_dir).delete_workspace(workspace_id)
+        FileStorage(settings.artifact_root).delete_workspace(workspace_id)
+    except (OSError, ValueError) as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Không thể xóa không gian làm việc.",
+        ) from exc
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{workspace_id}/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_file_endpoint(
+    workspace_id: UUID,
+    file_id: UUID,
+    current_user: CurrentUser,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    storage: Annotated[FileStorage, Depends(get_storage)],
+) -> Response:
+    _require_workspace(db, workspace_id, current_user.id)
+    record = get_file(db, workspace_id=workspace_id, file_id=file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
+    asset_paths = _file_asset_paths(record)
+    delete_file_record(db, workspace_id=workspace_id, file_id=file_id)
+    db.commit()
+    for relative_path in asset_paths:
+        try:
+            storage.delete_relative(relative_path)
+        except (OSError, ValueError):
+            logger.exception("Failed to remove file asset %s", relative_path)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/{workspace_id}/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_conversation_endpoint(
+    workspace_id: UUID,
+    conversation_id: UUID,
+    current_user: CurrentUser,
+    db: Annotated[psycopg.Connection[Any], Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Response:
+    _require_workspace(db, workspace_id, current_user.id)
+    conversation = get_conversation(
+        db,
+        workspace_id=workspace_id,
+        conversation_id=conversation_id,
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+    run_ids = delete_conversation_record(
+        db,
+        workspace_id=workspace_id,
+        conversation_id=conversation_id,
+    )
+    if run_ids is None:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+    db.commit()
+    artifact_root = settings.artifact_root.resolve()
+    for run_id in run_ids:
+        target = (artifact_root / str(workspace_id) / str(run_id)).resolve()
+        if artifact_root in target.parents and target.exists() and not target.is_symlink():
+            shutil.rmtree(target, ignore_errors=True)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{workspace_id}/artifacts/{run_id}/{file_path:path}")
