@@ -354,9 +354,15 @@ def test_csv_ingestion_reports_problems_without_cleaning(
         "Số tiền" in problem and "dấu chấm" in problem for problem in sheet["detected_problems"]
     )
     assert sheet["clean_csv_path"] is None
+    raw_table_path = sheet["table_csv_path"]
+    assert isinstance(raw_table_path, str) and raw_table_path.endswith("_CSV.csv")
+    raw_table = storage.resolve(raw_table_path)
+    assert raw_table.read_text(encoding="utf-8").splitlines()[0].startswith("Ngày,")
     original_path = storage.resolve(storage_path)
     assert original_path.read_bytes() == content
-    assert sorted(path.name for path in original_path.parent.iterdir()) == [original_path.name]
+    assert sorted(path.name for path in original_path.parent.iterdir()) == sorted(
+        [original_path.name, "tables"]
+    )
 
 
 def test_apply_spreadsheet_cleaning_writes_copy_without_modifying_original(

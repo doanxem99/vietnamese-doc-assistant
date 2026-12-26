@@ -136,6 +136,23 @@ def test_run_python_mounts_named_clean_files(sandbox_env: SandboxEnv) -> None:
     assert "2026-01-01,1000" in result.stdout
 
 
+def test_run_python_mounts_named_table_files(sandbox_env: SandboxEnv) -> None:
+    source = sandbox_env.upload_dir / str(sandbox_env.workspace_id) / "table_source.csv"
+    source.write_text("Ngày,Số tiền\n01/07/2026,1000\n", encoding="utf-8")
+    source.chmod(0o644)
+
+    result = sandbox_env.runner.run_python(
+        sandbox_env.workspace_id,
+        'print(open("/data/tables/chi_phi_CSV.csv", encoding="utf-8").read())',
+        data_files={
+            "tables/chi_phi_CSV.csv": f"{sandbox_env.workspace_id}/table_source.csv",
+        },
+    )
+
+    assert result.exit_code == 0
+    assert "01/07/2026,1000" in result.stdout
+
+
 def test_run_python_can_read_xlsx_with_pandas(sandbox_env: SandboxEnv) -> None:
     from openpyxl import Workbook
 

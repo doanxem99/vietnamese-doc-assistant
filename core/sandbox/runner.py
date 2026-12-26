@@ -135,8 +135,8 @@ class SandboxRunner:
             return None
         if len(parts) == 1:
             return Path(parts[0])
-        if len(parts) == 2 and parts[0] == "clean":
-            return Path("clean") / parts[1]
+        if len(parts) == 2 and parts[0] in {"clean", "tables"}:
+            return Path(parts[0]) / parts[1]
         return None
 
     def _prepare_named_data_dir(

@@ -307,6 +307,21 @@ export function WorkspaceSidebar({
                       <p className="mt-1 text-[11px] leading-snug">
                         Làm sạch trên bản sao? Tệp gốc không bị thay đổi.
                       </p>
+                      {Object.keys(file.cleaning_preview).length > 0 ? (
+                        <div className="mt-1.5 space-y-0.5 border-t border-warn-ink/20 pt-1.5 text-[11px] leading-snug">
+                          {Object.entries(file.cleaning_preview)
+                            .slice(0, 3)
+                            .map(([column, examples]) => (
+                              <p
+                                key={column}
+                                className="break-words tabular-nums"
+                              >
+                                <span className="font-semibold">{column}:</span>{" "}
+                                {examples.join("; ")}
+                              </p>
+                            ))}
+                        </div>
+                      ) : null}
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         <button
                           type="button"

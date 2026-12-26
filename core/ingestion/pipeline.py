@@ -95,6 +95,25 @@ def _apply_ocr(
     return ParsedDocument(pages=pages)
 
 
+def _write_table_csv(
+    *,
+    original_storage_path: Path,
+    storage: FileStorage,
+    sheet_name: str,
+    dataframe: pd.DataFrame,
+) -> str:
+    from core.ingestion.table_paths import table_sheet_component
+
+    safe_sheet = table_sheet_component(sheet_name)
+    relative = (
+        original_storage_path.parent / "tables" / f"{original_storage_path.stem}_{safe_sheet}.csv"
+    ).as_posix()
+    target = storage.resolve(relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    dataframe.to_csv(target, index=False, date_format="%Y-%m-%d %H:%M:%S")
+    return relative
+
+
 def _write_clean_csv(
     *,
     original_storage_path: Path,
@@ -108,7 +127,7 @@ def _write_clean_csv(
     ).as_posix()
     target = storage.resolve(clean_relative)
     target.parent.mkdir(parents=True, exist_ok=True)
-    dataframe.to_csv(target, index=False, encoding="utf-8", date_format="%Y-%m-%d")
+    dataframe.to_csv(target, index=False, date_format="%Y-%m-%d %H:%M:%S")
     return clean_relative
 
 
@@ -125,6 +144,14 @@ def apply_spreadsheet_cleaning(
     path = storage.resolve(file_record.storage_path)
     original_storage_path = Path(file_record.storage_path)
 
+    def write_table_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
+        return _write_table_csv(
+            original_storage_path=original_storage_path,
+            storage=storage,
+            sheet_name=sheet_name,
+            dataframe=dataframe,
+        )
+
     def write_clean_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
         return _write_clean_csv(
             original_storage_path=original_storage_path,
@@ -133,7 +160,12 @@ def apply_spreadsheet_cleaning(
             dataframe=dataframe,
         )
 
-    profile = profile_spreadsheet(path, file_record.file_type, clean_writer=write_clean_csv)
+    profile = profile_spreadsheet(
+        path,
+        file_record.file_type,
+        raw_writer=write_table_csv,
+        clean_writer=write_clean_csv,
+    )
     profile_payload = profile.model_dump()
     set_file_profile(
         conn,
@@ -191,7 +223,20 @@ def process_ingestion_job(
         path = storage.resolve(file_record.storage_path)
         profile_payload: dict[str, Any] | None = None
         if file_record.file_type in {"xlsx", "csv"}:
-            profile = profile_spreadsheet(path, file_record.file_type)
+
+            def write_table_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
+                return _write_table_csv(
+                    original_storage_path=Path(file_record.storage_path),
+                    storage=storage,
+                    sheet_name=sheet_name,
+                    dataframe=dataframe,
+                )
+
+            profile = profile_spreadsheet(
+                path,
+                file_record.file_type,
+                raw_writer=write_table_csv,
+            )
             chunk_inputs = profile_summary_chunks(profile)
             profile_payload = profile.model_dump()
         elif file_record.file_type in {"pdf", "docx"}:
