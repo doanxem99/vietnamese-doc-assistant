@@ -22,7 +22,7 @@ from core.models import (
 
 FILE_COLUMNS = (
     "id, workspace_id, original_name, file_type, size_bytes, storage_path, "
-    "status, error_message, profile, created_at, updated_at"
+    "status, error_message, retryable, profile, created_at, updated_at"
 )
 
 
@@ -405,19 +405,46 @@ def set_file_status(
     file_id: UUID | str,
     status: FileStatus,
     error_message: str | None = None,
+    retryable: bool | None = None,
 ) -> FileRecord | None:
     row = conn.execute(
-        "UPDATE files SET status = %s, error_message = %s, updated_at = now() "
+        "UPDATE files SET status = %s, error_message = %s, "
+        "retryable = COALESCE(%s, retryable), updated_at = now() "
         "WHERE id = %s AND workspace_id = %s "
         f"RETURNING {FILE_COLUMNS}",
         (
             status,
             error_message,
+            retryable,
             _as_uuid(file_id),
             _as_uuid(workspace_id),
         ),
     ).fetchone()
     return _file_from_row(row)
+
+
+def increment_ingestion_attempts(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    file_id: UUID | str,
+) -> int:
+    row = conn.execute(
+        "UPDATE files SET ingestion_attempts = ingestion_attempts + 1 "
+        "WHERE id = %s AND workspace_id = %s RETURNING ingestion_attempts",
+        (_as_uuid(file_id), _as_uuid(workspace_id)),
+    ).fetchone()
+    return int(row["ingestion_attempts"]) if row is not None else 0
+
+
+def list_unfinished_ingestion_files(
+    conn: psycopg.Connection[Any],
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, workspace_id, ingestion_attempts FROM files "
+        "WHERE status IN ('queued', 'processing') ORDER BY created_at, id"
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def reset_failed_file_for_retry(
@@ -427,7 +454,8 @@ def reset_failed_file_for_retry(
     file_id: UUID | str,
 ) -> FileRecord | None:
     row = conn.execute(
-        "UPDATE files SET status = 'queued', error_message = NULL, updated_at = now() "
+        "UPDATE files SET status = 'queued', error_message = NULL, "
+        "retryable = true, ingestion_attempts = 0, updated_at = now() "
         "WHERE id = %s AND workspace_id = %s AND status = 'failed' "
         f"RETURNING {FILE_COLUMNS}",
         (_as_uuid(file_id), _as_uuid(workspace_id)),

@@ -103,6 +103,7 @@ export type FileRecord = {
   size_bytes: number;
   status: FileStatus;
   error_message: string | null;
+  retryable: boolean;
   detected_problems: string[];
   cleaning_preview: Record<string, string[]>;
   clean_applied: boolean;

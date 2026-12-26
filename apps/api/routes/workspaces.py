@@ -522,6 +522,8 @@ def retry_file_endpoint(
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
     if record.status != "failed":
         raise HTTPException(status_code=409, detail="Chỉ có thể thử lại tệp bị lỗi")
+    if not record.retryable:
+        raise HTTPException(status_code=409, detail="Không thể thử lại tệp này.")
 
     updated = reset_failed_file_for_retry(
         db,

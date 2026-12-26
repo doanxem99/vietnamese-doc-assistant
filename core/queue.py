@@ -21,6 +21,8 @@ class JobQueue(Protocol):
 
     def dequeue(self, timeout: int = 5) -> IngestionJob | None: ...
 
+    def enqueue_if_absent(self, file_id: UUID, workspace_id: UUID) -> None: ...
+
 
 class RedisJobQueue:
     def __init__(self, url: str) -> None:
@@ -41,6 +43,21 @@ class RedisJobQueue:
             file_id=UUID(payload["file_id"]),
             workspace_id=UUID(payload["workspace_id"]),
         )
+
+    def contains(self, file_id: UUID | str) -> bool:
+        target = str(file_id)
+        for raw_payload in self._client.lrange(INGESTION_QUEUE_KEY, 0, -1):
+            try:
+                payload = json.loads(raw_payload)
+            except (TypeError, ValueError):
+                continue
+            if str(payload.get("file_id")) == target:
+                return True
+        return False
+
+    def enqueue_if_absent(self, file_id: UUID, workspace_id: UUID) -> None:
+        if not self.contains(file_id):
+            self.enqueue(file_id, workspace_id)
 
     def ping(self) -> bool:
         return bool(self._client.ping())

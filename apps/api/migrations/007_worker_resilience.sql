@@ -1,0 +1,2 @@
+ALTER TABLE files ADD COLUMN IF NOT EXISTS ingestion_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS retryable boolean NOT NULL DEFAULT true;

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -214,7 +215,7 @@ def test_failed_ingestion_marks_file_failed_and_leaves_no_partial_chunks(
     queue.close()
 
 
-def test_scanned_invoice_creates_needs_ocr_chunk_without_embedding(
+def test_scanned_invoice_without_ocr_engine_fails_with_vietnamese_message(
     db_conn: psycopg.Connection[dict[str, Any]],
     redis_client: redis.Redis,
     upload_dir: Path,
@@ -242,17 +243,18 @@ def test_scanned_invoice_creates_needs_ocr_chunk_without_embedding(
     outcome = worker.process_next_job(timeout=1)
 
     assert outcome is not None
-    assert outcome.status == "ready"
+    assert outcome.status == "failed"
+    assert outcome.error == "Không đọc được văn bản trong tệp."
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.error_message == "Không đọc được văn bản trong tệp."
+    assert stored.retryable is False
     chunks = db_conn.execute(
-        "SELECT page_number, content, needs_ocr, embedding IS NOT NULL AS has_embedding "
-        "FROM chunks WHERE file_id = %s",
+        "SELECT count(*) AS count FROM chunks WHERE file_id = %s",
         (record.id,),
-    ).fetchall()
-    assert len(chunks) == 1
-    assert chunks[0]["page_number"] == 1
-    assert chunks[0]["content"] == ""
-    assert chunks[0]["needs_ocr"] is True
-    assert chunks[0]["has_embedding"] is False
+    ).fetchone()
+    assert chunks is not None and chunks["count"] == 0
     queue.close()
 
 
@@ -474,6 +476,327 @@ def test_scanned_invoice_uses_ocr_engine_when_available(
     assert "1234567" in chunks[0]["content"]
     assert chunks[0]["needs_ocr"] is False
     assert chunks[0]["has_embedding"] is True
+
+
+def test_worker_run_forever_continues_after_queue_error(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+) -> None:
+    db_conn.commit()
+
+    class FlakyQueue:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def enqueue(self, file_id: UUID, workspace_id: UUID) -> None:
+            del file_id, workspace_id
+
+        def enqueue_if_absent(self, file_id: UUID, workspace_id: UUID) -> None:
+            del file_id, workspace_id
+
+        def dequeue(self, timeout: int = 5) -> IngestionJob | None:
+            del timeout
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("redis unavailable")
+            return None
+
+    queue = FlakyQueue()
+    worker = Worker(
+        settings=_make_settings(upload_dir),
+        queue=queue,
+        storage=FileStorage(upload_dir),
+        embedder=FakeEmbedder(),
+    )
+
+    worker.run_forever(max_iterations=2, sleep_seconds=0)
+
+    assert queue.calls == 2
+
+
+def test_worker_recovers_processing_file_and_fails_after_two_attempts(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    redis_client: redis.Redis,
+    upload_dir: Path,
+    sample_files: Path,
+) -> None:
+    del redis_client
+    workspace = create_workspace(db_conn, "Recovery workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "customer_contract_an_nhien.pdf").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".pdf",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="customer_contract_an_nhien.pdf",
+        file_type="pdf",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.execute(
+        "UPDATE files SET status = 'processing', ingestion_attempts = 1 WHERE id = %s",
+        (record.id,),
+    )
+    db_conn.commit()
+    queue = RedisJobQueue(TEST_REDIS_URL)
+    worker = Worker(
+        settings=_make_settings(upload_dir),
+        queue=queue,
+        storage=storage,
+        embedder=FakeEmbedder(),
+    )
+
+    worker.recover_unfinished()
+    recovered = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert recovered is not None
+    assert recovered.status == "queued"
+    assert queue.contains(record.id)
+    outcome = worker.process_next_job(timeout=1)
+    assert outcome is not None and outcome.status == "ready"
+
+    failed_id = uuid4()
+    failed_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=failed_id,
+        extension=".pdf",
+        content=content,
+    )
+    failed_record = create_file(
+        db_conn,
+        file_id=failed_id,
+        workspace_id=workspace.id,
+        original_name="second.pdf",
+        file_type="pdf",
+        size_bytes=len(content),
+        storage_path=failed_path,
+    )
+    db_conn.execute(
+        "UPDATE files SET status = 'processing', ingestion_attempts = 2 WHERE id = %s",
+        (failed_record.id,),
+    )
+    db_conn.commit()
+
+    worker.recover_unfinished()
+    marked = get_file(db_conn, workspace_id=workspace.id, file_id=failed_record.id)
+    assert marked is not None
+    assert marked.status == "failed"
+    assert marked.error_message is not None and "2 lần" in marked.error_message
+    queue.close()
+
+
+def test_office_archive_unpacked_size_limit_is_rejected_before_opening(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.ingestion import pipeline as pipeline_module
+
+    monkeypatch.setattr(pipeline_module, "MAX_UNPACKED_BYTES", 10)
+    archive_path = tmp_path / "big.xlsx"
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("sheet.xml", "x" * 100)
+    workspace = create_workspace(db_conn, "Size workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = archive_path.read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".xlsx",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="big.xlsx",
+        file_type="xlsx",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.error == "Tệp nén quá lớn để xử lý."
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.retryable is False
+
+
+def test_embedding_runs_in_batches_of_100(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+) -> None:
+    from core.ingestion.chunking import ChunkInput
+    from core.ingestion.pipeline import _embed_chunks
+
+    chunks = [
+        ChunkInput(
+            page_number=1,
+            section=None,
+            chunk_index=index,
+            content=f"chunk {index}",
+            needs_ocr=False,
+        )
+        for index in range(150)
+    ]
+    embedder = FakeEmbedder()
+    inserts = _embed_chunks(chunks, embedder)
+    assert len(inserts) == 150
+    assert [len(call) for call in embedder.calls] == [100, 50]
+
+
+def test_ocr_partial_pages_warning_on_ready_file(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    sample_files: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.ingestion import pipeline as pipeline_module
+    from core.ingestion.parsing import ParsedDocument, ParsedPage
+
+    class EmptyOcr:
+        def extract_text(self, image_bytes: bytes) -> str:
+            assert image_bytes
+            return ""
+
+    workspace = create_workspace(db_conn, "Partial OCR workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "customer_contract_an_nhien.pdf").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".pdf",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="partial.pdf",
+        file_type="pdf",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+    monkeypatch.setattr(
+        pipeline_module,
+        "parse_document",
+        lambda path, file_type: ParsedDocument(
+            pages=[
+                ParsedPage(page_number=1, text="Trang có chữ.", needs_ocr=False),
+                ParsedPage(page_number=2, text="", needs_ocr=True),
+            ]
+        ),
+    )
+
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+        ocr_engine=EmptyOcr(),
+    )
+
+    assert outcome.status == "ready"
+    assert outcome.error == "1 trang không đọc được văn bản."
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.status == "ready"
+    assert stored.error_message == "1 trang không đọc được văn bản."
+
+
+def test_isolated_job_timeout_marks_file_failed(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+) -> None:
+    import time
+
+    from apps.worker.main import PERMANENT_TIMEOUT_MESSAGE, Worker
+
+    class OneJobQueue:
+        def __init__(self, job: IngestionJob) -> None:
+            self.job = job
+            self.sent = False
+
+        def enqueue(self, file_id: UUID, workspace_id: UUID) -> None:
+            del file_id, workspace_id
+
+        def enqueue_if_absent(self, file_id: UUID, workspace_id: UUID) -> None:
+            del file_id, workspace_id
+
+        def dequeue(self, timeout: int = 5) -> IngestionJob | None:
+            del timeout
+            if self.sent:
+                return None
+            self.sent = True
+            return self.job
+
+    def slow_child(settings: Any, job: IngestionJob, connection: Any) -> None:
+        del settings, job
+        time.sleep(5)
+        connection.send(("ok", None))
+
+    workspace = create_workspace(db_conn, "Timeout workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = b"%PDF-1.4\n% synthetic\n"
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".pdf",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="slow.pdf",
+        file_type="pdf",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+    job = IngestionJob(file_id=record.id, workspace_id=workspace.id)
+    worker = Worker(
+        settings=_make_settings(upload_dir),
+        queue=OneJobQueue(job),
+        storage=storage,
+        embedder=FakeEmbedder(),
+        isolate_jobs=True,
+        job_timeout_seconds=0.05,
+        child_target=slow_child,
+    )
+
+    outcome = worker.process_next_job(timeout=1)
+
+    assert outcome is not None
+    assert outcome.status == "failed"
+    assert outcome.error == PERMANENT_TIMEOUT_MESSAGE
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.error_message == PERMANENT_TIMEOUT_MESSAGE
 
 
 def test_process_ingestion_job_missing_file_returns_failed(

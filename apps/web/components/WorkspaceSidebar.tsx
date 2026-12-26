@@ -265,7 +265,7 @@ export function WorkspaceSidebar({
                         : "Xuất XLSX"}
                     </button>
                   ) : null}
-                  {file.status === "failed" ? (
+                  {file.status === "failed" && file.retryable ? (
                     <div className="mt-1.5">
                       {file.error_message ? (
                         <p className="text-[11px] text-danger-ink">

@@ -13,12 +13,19 @@ class OcrEngine(Protocol):
 
 
 class TesseractOcrEngine:
-    def __init__(self, lang: str = "vie") -> None:
+    def __init__(self, lang: str = "vie", timeout_seconds: float = 30.0) -> None:
         self._lang = lang
+        self._timeout_seconds = timeout_seconds
 
     def extract_text(self, image_bytes: bytes) -> str:
         with Image.open(io.BytesIO(image_bytes)) as image:
-            return str(pytesseract.image_to_string(image, lang=self._lang)).strip()
+            return str(
+                pytesseract.image_to_string(
+                    image,
+                    lang=self._lang,
+                    timeout=self._timeout_seconds,
+                )
+            ).strip()
 
 
 def create_default_ocr_engine() -> TesseractOcrEngine | None:
