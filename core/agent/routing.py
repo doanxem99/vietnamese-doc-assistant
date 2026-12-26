@@ -36,8 +36,12 @@ HARD_KEYWORDS = (
     "trừ",
     "nhân với",
     "chia cho",
+    "nhiều nhất",
+    "ít nhất",
+    "biểu đồ",
+    "xếp hạng",
 )
-MATH_SYMBOL_RE = re.compile(r"[%+=*/]")
+MATH_SYMBOL_RE = re.compile(r"[%+=*]|(?<!\d)/(?!\d)")
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
 
@@ -85,18 +89,27 @@ class PinnedModelLLM:
         )
 
 
+def _has_keyword(text: str, keyword: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", text) is not None
+
+
 def route_question(
     question: str,
     *,
+    previous_question: str | None = None,
     strong_model: str,
     cheap_model: str,
 ) -> RoutingDecision:
-    normalized = " ".join(question.casefold().split())
+    combined = " ".join(
+        part for part in ((previous_question or "").casefold(), question.casefold()) if part
+    )
+    normalized = " ".join(combined.split())
+    current = " ".join(question.casefold().split())
     tokens = TOKEN_RE.findall(normalized)
     score = 0
     signals: list[str] = []
     for keyword in HARD_KEYWORDS:
-        if keyword in normalized:
+        if _has_keyword(normalized, keyword):
             score += 2
             signals.append(f"keyword:{keyword}")
     if MATH_SYMBOL_RE.search(normalized):
@@ -105,7 +118,7 @@ def route_question(
     if len(tokens) > LONG_QUESTION_TOKEN_THRESHOLD:
         score += 1
         signals.append("long_question")
-    if normalized.count("?") > 1:
+    if current.count("?") > 1:
         score += 1
         signals.append("multiple_questions")
     hard = score >= HARD_SCORE_THRESHOLD
@@ -120,13 +133,19 @@ def route_question(
     )
 
 
-def route_llm(llm: LLMClient, question: str) -> tuple[LLMClient, RoutingDecision | None]:
+def route_llm(
+    llm: LLMClient,
+    question: str,
+    *,
+    previous_question: str | None = None,
+) -> tuple[LLMClient, RoutingDecision | None]:
     strong_model = getattr(llm, "chat_model", None)
     cheap_model = getattr(llm, "cheap_model", None)
     if not isinstance(strong_model, str) or not isinstance(cheap_model, str):
         return llm, None
     decision = route_question(
         question,
+        previous_question=previous_question,
         strong_model=strong_model,
         cheap_model=cheap_model,
     )

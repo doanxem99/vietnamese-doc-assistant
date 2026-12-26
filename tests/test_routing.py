@@ -80,6 +80,75 @@ def test_math_symbols_route_to_strong_model() -> None:
     assert "math_symbol" in decision.signals
 
 
+def test_route_matches_keywords_as_whole_words() -> None:
+    decision = route_question(
+        "Vườn nhà tôi có bao nhiêu cây quýt?",
+        strong_model="strong-model",
+        cheap_model="cheap-model",
+    )
+    assert decision.difficulty == "easy"
+    assert decision.score == 0
+    assert decision.signals == []
+
+
+def test_route_keywords_cover_ranking_and_chart_questions() -> None:
+    for question in (
+        "Khách hàng nào mua nhiều nhất?",
+        "Tháng nào bán ít nhất?",
+        "Cho tôi xem biểu đồ này.",
+        "Xếp hạng các cửa hàng giúp tôi.",
+    ):
+        decision = route_question(
+            question,
+            strong_model="strong-model",
+            cheap_model="cheap-model",
+        )
+        assert decision.difficulty == "hard", question
+        assert decision.model == "strong-model"
+
+
+def test_route_ignores_slash_in_dates_but_keeps_arithmetic_slash() -> None:
+    date_decision = route_question(
+        "Hợp đồng số 3/2026 có hiệu lực khi nào?",
+        strong_model="strong-model",
+        cheap_model="cheap-model",
+    )
+    assert date_decision.difficulty == "easy"
+    assert "math_symbol" not in date_decision.signals
+
+    arithmetic = route_question(
+        "10 / 2 bằng mấy?",
+        strong_model="strong-model",
+        cheap_model="cheap-model",
+    )
+    assert arithmetic.difficulty == "hard"
+    assert "math_symbol" in arithmetic.signals
+
+
+def test_route_uses_previous_question_and_current_question_together() -> None:
+    decision = route_question(
+        "Còn tháng 4 thì sao?",
+        previous_question="Tính tổng doanh thu tháng 3",
+        strong_model="strong-model",
+        cheap_model="cheap-model",
+    )
+    assert decision.difficulty == "hard"
+    assert decision.model == "strong-model"
+    assert any(signal.startswith("keyword:") for signal in decision.signals)
+
+    follow_up = ScriptedLLM([], chat_model="strong-model", cheap_model="cheap-model")
+    routed_llm, routed_decision = route_llm(
+        follow_up,
+        "Còn tháng 4 thì sao?",
+        previous_question="Tính tổng doanh thu tháng 3",
+    )
+    assert routed_decision is not None
+    assert routed_decision.model == "strong-model"
+    follow_up.responses.append(ChatResponse(content="ok"))
+    routed_llm.chat([])
+    assert follow_up.models == ["strong-model"]
+
+
 def test_route_llm_pins_cheap_or_strong_model_for_provider() -> None:
     easy = ScriptedLLM([], chat_model="strong-model", cheap_model="cheap-model")
     easy_llm, easy_decision = route_llm(easy, "Chính sách đổi trả hàng như thế nào?")

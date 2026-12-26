@@ -211,6 +211,98 @@ def test_conversations_persist_ordered_messages_and_scope_to_workspace(
         assert missing_conversation.status_code == 404
 
 
+def test_followup_run_receives_saved_history_but_new_conversation_does_not(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedLLM([])
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=tmp_path / "artifacts",
+    )
+    app = create_app(
+        settings,
+        llm=llm,
+        embedder=FixedEmbedder(),
+        sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
+    )
+    with TestClient(app) as client:
+        signup_user(client, email="followup@example.com")
+        created = client.post("/workspaces", json={"name": "Follow-up workspace"})
+        assert created.status_code == 201
+        workspace_id = created.json()["id"]
+        chunk_id = _seed_chunk(db_conn, UUID(workspace_id))
+
+        first_question = "Doanh thu năm 2026 là bao nhiêu?"
+        first_answer = "Doanh thu năm 2026 là 3.136.217.000 đồng."
+        answer_response = tool_response(
+            "final_answer",
+            {
+                "answer": first_answer,
+                "citations": [str(chunk_id)],
+                "artifacts": [],
+            },
+        )
+        llm.responses.extend(
+            [
+                tool_response("search_documents", {"query": "doanh thu"}),
+                answer_response,
+            ]
+        )
+        first = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": first_question},
+        )
+        assert first.status_code == 200, first.text
+        conversation_id = parse_sse(first.text)[-1][1]["conversation_id"]
+
+        llm.responses.extend(
+            [
+                tool_response("search_documents", {"query": "doanh thu"}),
+                answer_response,
+            ]
+        )
+        second_question = "Xác nhận lại doanh thu năm 2026?"
+        second = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": second_question, "conversation_id": conversation_id},
+        )
+        assert second.status_code == 200, second.text
+
+        followup_messages = llm.message_batches[2]
+        assert [message.role for message in followup_messages] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert followup_messages[1].content == first_question
+        assert followup_messages[2].content == first_answer
+        assert followup_messages[3].content == second_question
+        assert "Lịch sử hội thoại chỉ để hiểu câu hỏi" in (followup_messages[0].content or "")
+
+        llm.responses.extend(
+            [
+                tool_response("search_documents", {"query": "doanh thu"}),
+                answer_response,
+            ]
+        )
+        fresh_question = "Kiểm tra lại doanh thu 2026?"
+        fresh = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": fresh_question},
+        )
+        assert fresh.status_code == 200, fresh.text
+        fresh_conversation_id = parse_sse(fresh.text)[-1][1]["conversation_id"]
+        assert fresh_conversation_id != conversation_id
+        fresh_messages = llm.message_batches[4]
+        assert [message.role for message in fresh_messages] == ["system", "user"]
+        assert fresh_messages[1].content == fresh_question
+        assert all(first_question != message.content for message in fresh_messages[1:])
+
+
 def test_unverified_answer_notice_in_history_and_exports(
     db_conn: psycopg.Connection[dict[str, Any]],
     tmp_path: Path,

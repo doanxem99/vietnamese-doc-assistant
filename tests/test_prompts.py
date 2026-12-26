@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Any
 
 import psycopg
@@ -8,6 +9,7 @@ from core.agent.prompts import (
     SYSTEM_PROMPT,
     build_workspace_summary,
     clear_workspace_summary_cache,
+    system_prompt_with_workspace,
 )
 from core.agent.verifier import REFUSAL_ANSWER
 from core.repository import create_file, create_workspace, set_file_profile, set_file_status
@@ -30,6 +32,49 @@ def test_system_prompt_is_compact_and_keeps_required_rules() -> None:
         "describe_table",
     ):
         assert required in SYSTEM_PROMPT
+
+
+def test_system_prompt_includes_history_rule_and_vietnam_date() -> None:
+    prompt = system_prompt_with_workspace(None, today=date(2026, 12, 26))
+    assert "26/12/2026" in prompt
+    assert "giờ Việt Nam" in prompt
+    assert "Lịch sử hội thoại chỉ để hiểu câu hỏi" in prompt
+    assert "dẫn chứng phải lấy từ lượt chạy này" in prompt
+
+
+def test_workspace_summary_and_list_files_include_status(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    clear_workspace_summary_cache()
+    workspace = create_workspace(db_conn, "Status workspace")
+    ready = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="ready.pdf",
+        file_type="pdf",
+        size_bytes=10,
+        storage_path="uploads/ready.pdf",
+    )
+    create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="waiting.pdf",
+        file_type="pdf",
+        size_bytes=10,
+        storage_path="uploads/waiting.pdf",
+    )
+    set_file_status(db_conn, workspace_id=workspace.id, file_id=ready.id, status="ready")
+    db_conn.commit()
+
+    infos = real_list_file_info(db_conn, workspace.id)
+    assert {info.name: info.status for info in infos} == {
+        "ready.pdf": "ready",
+        "waiting.pdf": "queued",
+    }
+    summary = build_workspace_summary(db_conn, workspace.id)
+    assert summary is not None
+    assert "ready.pdf (pdf, 0 trang) [trạng thái: ready]" in summary
+    assert "waiting.pdf (pdf, 0 trang) [trạng thái: queued]" in summary
 
 
 def test_workspace_summary_uses_tables_path_read_call_and_truncates_samples(

@@ -34,6 +34,7 @@ class FileInfo(BaseModel):
     file_type: str
     page_count: int | None
     sheets: list[SheetInfo]
+    status: str
 
 
 class PageText(BaseModel):
@@ -105,7 +106,7 @@ def list_files(
 ) -> list[FileInfo]:
     rows = conn.execute(
         """
-        SELECT f.id, f.original_name, f.file_type, f.profile,
+        SELECT f.id, f.original_name, f.file_type, f.profile, f.status,
                (SELECT MAX(c.page_number)
                 FROM chunks c
                 WHERE c.file_id = f.id AND c.workspace_id = f.workspace_id) AS max_page
@@ -146,6 +147,7 @@ def list_files(
                 file_type=file_type,
                 page_count=page_count,
                 sheets=sheets,
+                status=str(row["status"]),
             )
         )
     return files
