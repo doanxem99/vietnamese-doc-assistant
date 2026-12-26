@@ -66,6 +66,10 @@ def test_dev_compose_wires_docker_sandbox_and_shared_data_dir() -> None:
     assert "DATA_DIR=/srv/vda/data" in env_example
     worker_block = compose.split("\n  worker:", 1)[1].split("\n  web:", 1)[0]
     assert "docker.sock" not in worker_block
+    assert "CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}" in compose
+    web_block = compose.split("\n  web:", 1)[1].split("\nvolumes:", 1)[0]
+    assert "NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}" in web_block
+    assert "args:" in web_block
 
 
 def test_caddy_api_matcher_covers_every_api_route() -> None:

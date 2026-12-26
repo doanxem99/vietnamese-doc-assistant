@@ -89,15 +89,18 @@ def load_evaluation_runs(directory: Path) -> list[EvaluationRunSummary]:
 def summarize_evaluation_runs(
     runs: Sequence[EvaluationRunSummary],
 ) -> EvaluationAverages | None:
-    if not runs:
+    real_runs = [run for run in runs if run.provider.casefold() != "fake"]
+    if not real_runs:
         return None
-    count = len(runs)
+    count = len(real_runs)
     return EvaluationAverages(
-        accuracy=sum(run.accuracy for run in runs) / count,
-        citation_correctness=sum(run.citation_correctness for run in runs) / count,
-        refusal_accuracy=sum(run.refusal_accuracy for run in runs) / count,
-        stability=sum(run.stability for run in runs) / count,
-        average_tokens_per_question=(sum(run.average_tokens_per_question for run in runs) / count),
-        median_latency_seconds=sum(run.median_latency_seconds for run in runs) / count,
+        accuracy=sum(run.accuracy for run in real_runs) / count,
+        citation_correctness=sum(run.citation_correctness for run in real_runs) / count,
+        refusal_accuracy=sum(run.refusal_accuracy for run in real_runs) / count,
+        stability=sum(run.stability for run in real_runs) / count,
+        average_tokens_per_question=(
+            sum(run.average_tokens_per_question for run in real_runs) / count
+        ),
+        median_latency_seconds=sum(run.median_latency_seconds for run in real_runs) / count,
         run_count=count,
     )

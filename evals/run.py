@@ -324,11 +324,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=["dev", "test", "all"], default="test")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_REPORT_DIR)
+    parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--write-results-doc", type=Path, default=None)
     parser.add_argument("--workspace-id", type=UUID, default=None)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     args = parser.parse_args(argv)
+    output_dir = args.output_dir
+    if output_dir is None:
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        output_dir = DEFAULT_REPORT_DIR / f"{args.provider}-{args.split}-{timestamp}"
 
     questions = load_questions(DEFAULT_QUESTION_PATH)
     if args.split != "all":
@@ -359,7 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             split=args.split,
         )
 
-    json_path, markdown_path = write_report(report, args.output_dir)
+    json_path, markdown_path = write_report(report, output_dir)
     markdown = render_markdown(report)
     if args.write_results_doc is not None:
         args.write_results_doc.parent.mkdir(parents=True, exist_ok=True)

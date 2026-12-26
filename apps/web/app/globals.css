@@ -7,6 +7,7 @@
   --ink: #12252c;
   --muted: #4a5f67;
   --line: #c9d6d9;
+  --line-strong: #6f838a;
   --accent: #0b6661;
   --accent-strong: #084c48;
   --accent-soft: #dcefee;
@@ -26,6 +27,7 @@
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
   --color-accent-soft: var(--accent-soft);

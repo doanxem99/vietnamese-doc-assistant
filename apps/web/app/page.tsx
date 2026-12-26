@@ -36,6 +36,7 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([".pdf", ".docx", ".xlsx", ".csv"]);
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const WORKSPACE_QUERY_PARAM = "workspace";
 const CONVERSATION_QUERY_PARAM = "conversation";
+const REFUSAL_PREFIX = "Không tìm thấy thông tin này trong tài liệu của bạn";
 
 function makeId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -113,6 +114,9 @@ function toChatMessage(message: ConversationMessage): ChatMessage {
     runId: message.run_id ?? undefined,
     pending: false,
     error: null,
+    refusal:
+      message.role === "assistant" &&
+      message.content.trimStart().startsWith(REFUSAL_PREFIX),
     verifierPassed: message.verifier_passed ?? undefined,
     limitReached: message.limit_reached ?? false,
     feedbackRating: message.feedback_rating ?? undefined,
@@ -917,16 +921,9 @@ export default function HomePage() {
     setSelectedCitationNumber(null);
   };
 
-  const handleCitationSelect = (citation: Citation) => {
+  const handleCitationSelect = (citation: Citation, number: number) => {
     setSelectedCitation(citation);
-    const reversed = [...messages].reverse();
-    const owner = reversed.find((message) =>
-      message.citations.some((item) => item.chunk_id === citation.chunk_id),
-    );
-    const index = owner
-      ? owner.citations.findIndex((item) => item.chunk_id === citation.chunk_id)
-      : -1;
-    setSelectedCitationNumber(index >= 0 ? index + 1 : null);
+    setSelectedCitationNumber(number);
   };
 
   const filesReady = files.some((file) => file.status === "ready");
@@ -951,7 +948,6 @@ export default function HomePage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          <span>Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp</span>
           <nav aria-label="Tài khoản" className="flex items-center gap-2">
             {user.is_admin ? (
               <Link
@@ -965,7 +961,7 @@ export default function HomePage() {
               href="/privacy"
               className="inline-flex min-h-8 items-center font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
             >
-              Dữ liệu
+              Chính sách dữ liệu
             </Link>
             <Link
               href="/account"

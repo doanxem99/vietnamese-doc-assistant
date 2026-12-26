@@ -90,6 +90,17 @@ def _page_has_large_image(page: pymupdf.Page) -> bool:
     return bool(image_area >= 0.5 * page_area)
 
 
+LEGACY_FONT_PROBLEM = (
+    "Phông chữ cũ (.Vn..., VNI-...) có thể làm chữ nhập vào bị lỗi. "
+    "Nên chuyển tệp sang phông Unicode hoặc thử OCR."
+)
+
+
+def _is_legacy_font_name(name: str) -> bool:
+    lowered = name.casefold()
+    return ".vn" in lowered or "vni-" in lowered
+
+
 def parse_pdf(path: Path) -> ParsedDocument:
     table_texts: dict[int, list[str]] = {}
     with pdfplumber.open(path) as pdf:
@@ -109,8 +120,13 @@ def parse_pdf(path: Path) -> ParsedDocument:
             table_texts[page_number] = extracted
 
     pages: list[ParsedPage] = []
+    legacy_fonts: set[str] = set()
     with pymupdf.open(path) as document:
         for page_number, page in enumerate(document, start=1):
+            for font in page.get_fonts(full=True):
+                for value in font:
+                    if isinstance(value, str) and _is_legacy_font_name(value):
+                        legacy_fonts.add(value)
             raw_text = page.get_text("text").strip()
             tables = table_texts.get(page_number, [])
             large_image = _page_has_large_image(page)
@@ -121,7 +137,8 @@ def parse_pdf(path: Path) -> ParsedDocument:
                 pages.append(ParsedPage(page_number=page_number, text=text, needs_ocr=needs_ocr))
             else:
                 pages.append(ParsedPage(page_number=page_number, text="", needs_ocr=True))
-    return ParsedDocument(pages=pages)
+    problems = [LEGACY_FONT_PROBLEM] if legacy_fonts else []
+    return ParsedDocument(pages=pages, problems=problems)
 
 
 def _effective_children(element: Any) -> list[Any]:

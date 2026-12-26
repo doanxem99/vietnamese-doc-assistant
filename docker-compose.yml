@@ -50,6 +50,7 @@ services:
       ARTIFACT_ROOT: ${DATA_DIR:-/srv/vda/data}/artifacts
       SANDBOX_IMAGE: vda-sandbox:local
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       EVAL_REPORTS_DIR: ${EVAL_REPORTS_DIR:-/app/evals/reports}
     volumes:
       - ${DATA_DIR:-/srv/vda/data}:${DATA_DIR:-/srv/vda/data}
@@ -111,6 +112,8 @@ services:
     build:
       context: .
       dockerfile: infra/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}

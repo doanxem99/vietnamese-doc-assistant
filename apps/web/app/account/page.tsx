@@ -73,14 +73,24 @@ export default function AccountPage() {
   return (
     <main className="min-h-screen bg-bg px-4 py-6">
       <div className="mx-auto w-full max-w-2xl">
-        <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line pb-3">
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line pb-3">
           <h1 className="text-base font-semibold text-ink">Tài khoản</h1>
-          <Link
-            href="/"
-            className="inline-flex min-h-8 items-center text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
-          >
-            Về trang làm việc
-          </Link>
+          <nav aria-label="Tài khoản" className="flex items-center gap-2">
+            <Link
+              href="/"
+              className="inline-flex min-h-8 items-center text-xs font-medium text-accent-strong underline underline-offset-2 hover:text-ink"
+            >
+              Về trang làm việc
+            </Link>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void handleLogout()}
+              className="min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {busy === "logout" ? "Đang đăng xuất..." : "Đăng xuất"}
+            </button>
+          </nav>
         </header>
 
         {error ? (
@@ -99,14 +109,6 @@ export default function AccountPage() {
             Phiên đăng nhập được lưu bằng cookie bảo mật và hết hạn sau 7 ngày.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void handleLogout()}
-              className="min-h-11 rounded-md bg-accent px-3 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {busy === "logout" ? "Đang đăng xuất..." : "Đăng xuất"}
-            </button>
             <Link
               href="/privacy"
               className="inline-flex min-h-11 items-center rounded-md border border-line bg-surface px-3 text-sm font-semibold text-ink hover:bg-surface-muted"

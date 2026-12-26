@@ -146,3 +146,43 @@ def test_summarize_evaluation_runs_averages_metrics(tmp_path: Path) -> None:
     assert averages.stability == 0.8
     assert averages.average_tokens_per_question == 15000.0
     assert averages.median_latency_seconds == 15.0
+
+
+def test_summarize_evaluation_runs_ignores_fake_provider(tmp_path: Path) -> None:
+    reports = tmp_path / "reports"
+    _write_report(
+        reports,
+        "real",
+        _report(
+            generated_at="2026-12-20T10:00:00Z",
+            commit="aaa111",
+            accuracy=1.0,
+            citation=1.0,
+            stability=1.0,
+            tokens=10000.0,
+            latency=10.0,
+        ),
+    )
+    fake = _report(
+        generated_at="2026-12-21T10:00:00Z",
+        commit="bbb222",
+        accuracy=0.0,
+        citation=0.0,
+        stability=0.0,
+        tokens=99999.0,
+        latency=99.0,
+    )
+    fake["provider"] = "fake"
+    _write_report(reports, "fake-run", fake)
+    runs = load_evaluation_runs(reports)
+    averages = summarize_evaluation_runs(runs)
+
+    assert [run.run_id for run in runs] == ["fake-run", "real"]
+    assert averages is not None
+    assert averages.run_count == 1
+    assert averages.accuracy == 1.0
+    assert averages.citation_correctness == 1.0
+    assert averages.average_tokens_per_question == 10000.0
+    assert averages.median_latency_seconds == 10.0
+    fake_only = [run for run in runs if run.provider == "fake"]
+    assert summarize_evaluation_runs(fake_only) is None

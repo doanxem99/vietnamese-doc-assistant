@@ -89,7 +89,7 @@ type Props = {
   asking: boolean;
   onStop: () => void;
   onRetryQuestion: (question: string) => void;
-  onCitationSelect: (citation: Citation) => void;
+  onCitationSelect: (citation: Citation, number: number) => void;
   selectedCitationId: string | null;
   onFeedback: (runId: string, rating: 1 | -1, note: string) => Promise<void>;
   canExportConversation: boolean;
@@ -100,7 +100,7 @@ type Props = {
 
 type InlineContext = {
   citations: Citation[];
-  onCitationSelect: (citation: Citation) => void;
+  onCitationSelect: (citation: Citation, number: number) => void;
   selectedCitationId: string | null;
 };
 
@@ -124,7 +124,7 @@ function CitationButton({
           ? "bg-accent text-on-accent"
           : "bg-accent-soft text-accent-strong hover:bg-accent hover:text-on-accent"
       }`}
-      onClick={() => context.onCitationSelect(citation)}
+      onClick={() => context.onCitationSelect(citation, number)}
     >
       [{number}]
     </button>
@@ -337,7 +337,7 @@ function AnswerText({
 }: {
   content: string;
   citations: Citation[];
-  onCitationSelect: (citation: Citation) => void;
+  onCitationSelect: (citation: Citation, number: number) => void;
   selectedCitationId: string | null;
 }) {
   const context: InlineContext = {
@@ -347,7 +347,7 @@ function AnswerText({
   };
   const blocks = parseMarkdownBlocks(content);
   return (
-    <div className="space-y-2 text-sm leading-relaxed text-ink">
+    <div className="max-w-[72ch] space-y-2 break-words text-sm leading-relaxed text-ink [overflow-wrap:anywhere]">
       {blocks.map((block, blockIndex) => {
         if (block.kind === "paragraph") {
           return (
@@ -667,7 +667,7 @@ export function ChatPanel({
                   {message.role === "user" ? "Bạn" : "Trợ lý"}
                 </p>
                 {message.role === "user" ? (
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap text-ink">
+                  <p className="break-words text-sm leading-relaxed whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
                     {message.content}
                   </p>
                 ) : message.pending && !message.content ? (
@@ -688,7 +688,7 @@ export function ChatPanel({
                       </p>
                     ) : null}
                     {message.refusal ? (
-                      <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium whitespace-pre-line text-warn-ink">
+                      <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium break-words whitespace-pre-line text-warn-ink [overflow-wrap:anywhere]">
                         {message.content}
                       </p>
                     ) : (
@@ -715,7 +715,9 @@ export function ChatPanel({
                                 ? "border-accent bg-accent-soft text-accent-strong"
                                 : "border-line bg-surface text-ink hover:bg-surface-muted"
                             }`}
-                            onClick={() => onCitationSelect(citation)}
+                            onClick={() =>
+                              onCitationSelect(citation, index + 1)
+                            }
                           >
                             [{index + 1}] {citation.file_name ?? "Nguồn"}
                             {isWordCitation(citation)
@@ -826,7 +828,7 @@ export function ChatPanel({
           <textarea
             ref={textareaRef}
             id="question-input"
-            className="min-h-11 flex-1 resize-y rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-ink placeholder:text-muted disabled:opacity-50"
+            className="min-h-11 flex-1 resize-y rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm text-ink placeholder:text-muted disabled:opacity-50"
             rows={2}
             value={question}
             onChange={(event) => onQuestionChange(event.target.value)}

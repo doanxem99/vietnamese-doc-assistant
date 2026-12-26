@@ -125,6 +125,31 @@ def test_three_run_aggregation_marks_unstable_question() -> None:
     assert report.metrics.citation_correctness == 1.0
 
 
+def test_cli_default_output_dir_creates_timestamped_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import evals.run as run_module
+
+    monkeypatch.setattr(run_module, "DEFAULT_REPORT_DIR", tmp_path)
+    exit_code = main(
+        [
+            "--provider",
+            "fake",
+            "--limit",
+            "2",
+            "--runs",
+            "1",
+        ]
+    )
+
+    assert exit_code == 0
+    reports = list(tmp_path.glob("*/report.json"))
+    assert len(reports) == 1
+    assert reports[0].parent.name.startswith("fake-test-")
+    assert reports[0].parent.parent == tmp_path
+
+
 def test_cli_fake_smoke_runs_ten_questions_without_db_or_api_key(tmp_path: Path) -> None:
     exit_code = main(
         [
