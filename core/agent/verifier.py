@@ -18,7 +18,6 @@ _CITATION_MARKER_RE = re.compile(r"\[\d+\]")
 _LIST_PREFIX_RE = re.compile(r"(?<![\d.,])\d{1,2}[.)](?=\s)")
 _NUMBER_RE = re.compile(r"[-+]?\d(?:[\d.,]*\d)?")
 _PYTHON_NUMBER_RE = re.compile(r"(?<![\w.])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
-_PERCENT_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _NEGATIVE_WORDS = ("lỗ", "giảm", "thiếu", "âm")
 _SCALE_WORDS = {
     "nghìn": Decimal("1000"),
