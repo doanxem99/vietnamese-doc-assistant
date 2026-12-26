@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import psycopg
 
 from core.auth import normalize_email
+from core.ingestion.normalization import build_search_text, normalize_text_nfc
 from core.models import (
     ChunkInsert,
     Conversation,
@@ -439,16 +440,28 @@ def replace_chunks(
 ) -> None:
     workspace_uuid = _as_uuid(workspace_id)
     file_uuid = _as_uuid(file_id)
+    file_row = conn.execute(
+        "SELECT original_name FROM files WHERE id = %s AND workspace_id = %s",
+        (file_uuid, workspace_uuid),
+    ).fetchone()
+    file_name = str(file_row["original_name"]) if file_row is not None else ""
     conn.execute(
         "DELETE FROM chunks WHERE workspace_id = %s AND file_id = %s",
         (workspace_uuid, file_uuid),
     )
     for chunk in chunks:
+        content = normalize_text_nfc(chunk.content)
+        search_text = chunk.search_text or build_search_text(
+            file_name,
+            chunk.section,
+            content,
+        )
         conn.execute(
             "INSERT INTO chunks "
             "(id, workspace_id, file_id, page_number, section, chunk_index, content, "
-            "embedding, needs_ocr) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s)",
+            "search_text, search_vector, embedding, needs_ocr) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, to_tsvector('simple', %s), "
+            "%s::vector, %s)",
             (
                 uuid4(),
                 workspace_uuid,
@@ -456,7 +469,9 @@ def replace_chunks(
                 chunk.page_number,
                 chunk.section,
                 chunk.chunk_index,
-                chunk.content,
+                content,
+                search_text,
+                search_text,
                 _vector_literal(chunk.embedding),
                 chunk.needs_ocr,
             ),

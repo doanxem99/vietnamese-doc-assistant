@@ -27,6 +27,7 @@ class ChunkInsert(BaseModel):
     content: str
     embedding: list[float] | None = None
     needs_ocr: bool = False
+    search_text: str = ""
 
 
 class FileRecord(BaseModel):

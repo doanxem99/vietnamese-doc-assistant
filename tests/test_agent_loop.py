@@ -40,6 +40,7 @@ from core.repository import (
     set_file_status,
 )
 from core.retrieval.hybrid import RetrievedChunk
+from core.retrieval.tools import PageText
 from core.sandbox.runner import (
     SANDBOX_UNAVAILABLE_ANSWER,
     RunPythonResult,
@@ -259,6 +260,55 @@ def test_agent_runs_tool_calls_verifies_and_persists_run_logs(
     assert payload["tool_name"] == "search_documents"
     assert "arguments" in payload
     assert "result" in payload
+
+
+def test_read_pages_passage_ids_are_accepted_as_citations(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Read pages evidence")
+    db_conn.commit()
+    passage_id = uuid4()
+    page = PageText(
+        file_id=uuid4(),
+        file_name="contract.pdf",
+        page_number=3,
+        text="Thời hạn thanh toán là 30 ngày.",
+        passage_ids=[passage_id],
+    )
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([page.model_dump(mode="json")], ensure_ascii=False),
+            data=[page],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response(
+                "read_pages",
+                {"file": "contract.pdf", "page_start": 3, "page_end": 3},
+                total_tokens=10,
+            ),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(passage_id)],
+                    "artifacts": [],
+                },
+                total_tokens=7,
+            ),
+        ]
+    )
+
+    result = Agent(llm=llm, toolkit=toolkit, conn=db_conn, workspace_id=workspace.id).run(
+        "Thời hạn thanh toán là bao nhiêu ngày?"
+    )
+
+    assert result.verifier_passed is True
+    assert result.citations == [passage_id]
+    assert toolkit.calls == [
+        ("read_pages", {"file": "contract.pdf", "page_start": 3, "page_end": 3})
+    ]
 
 
 def test_search_documents_is_capped_after_two_calls(

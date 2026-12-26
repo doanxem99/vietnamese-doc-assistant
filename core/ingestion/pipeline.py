@@ -14,6 +14,7 @@ import psycopg
 import pymupdf
 
 from core.ingestion.chunking import ChunkInput, chunk_document
+from core.ingestion.normalization import build_search_text, normalize_text_nfc
 from core.ingestion.ocr import OcrEngine
 from core.ingestion.parsing import ParsedDocument, ParsedPage, parse_document
 from core.ingestion.profiling import profile_spreadsheet, profile_summary_chunks
@@ -82,27 +83,49 @@ def _log(event: str, run_id: str, **fields: Any) -> None:
     logger.info(json.dumps(payload, ensure_ascii=False))
 
 
-def _embed_chunks(chunks: list[ChunkInput], embedder: Embedder) -> list[ChunkInsert]:
+def _embedding_input(
+    file_name: str,
+    chunk: ChunkInput,
+) -> str:
+    return " ".join(
+        part
+        for part in (
+            normalize_text_nfc(file_name),
+            normalize_text_nfc(chunk.section or ""),
+            normalize_text_nfc(chunk.content),
+        )
+        if part
+    )
+
+
+def _embed_chunks(
+    chunks: list[ChunkInput],
+    embedder: Embedder,
+    *,
+    file_name: str = "",
+) -> list[ChunkInsert]:
     inserts: list[ChunkInsert] = []
     non_empty = [chunk for chunk in chunks if chunk.content]
     vectors: list[list[float]] = []
     for start in range(0, len(non_empty), EMBED_BATCH_SIZE):
         batch = non_empty[start : start + EMBED_BATCH_SIZE]
-        response = embedder.embed([chunk.content for chunk in batch])
+        response = embedder.embed([_embedding_input(file_name, chunk) for chunk in batch])
         if len(response.vectors) != len(batch):
             raise IngestionError("Không thể xử lý tệp: không tạo được chỉ mục tìm kiếm.")
         vectors.extend(response.vectors)
     vector_iterator = iter(vectors)
     for chunk in chunks:
         embedding = next(vector_iterator) if chunk.content else None
+        content = normalize_text_nfc(chunk.content)
         inserts.append(
             ChunkInsert(
                 page_number=chunk.page_number,
                 section=chunk.section,
                 chunk_index=chunk.chunk_index,
-                content=chunk.content,
+                content=content,
                 embedding=embedding,
                 needs_ocr=chunk.needs_ocr,
+                search_text=build_search_text(file_name, chunk.section, content),
             )
         )
     return inserts
@@ -318,7 +341,11 @@ def process_ingestion_job(
                 retryable=False,
             )
 
-        chunk_inserts = _embed_chunks(chunk_inputs, embedder)
+        chunk_inserts = _embed_chunks(
+            chunk_inputs,
+            embedder,
+            file_name=file_record.original_name,
+        )
 
         with conn.transaction():
             replace_chunks(

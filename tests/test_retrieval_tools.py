@@ -16,7 +16,7 @@ from core.repository import (
     set_file_profile,
     set_file_status,
 )
-from core.retrieval.hybrid import MAX_PASSAGE_CHARS
+from core.retrieval.hybrid import MAX_PASSAGE_CHARS, get_chunk
 from core.retrieval.tools import (
     MAX_DATAFRAME_ROWS,
     ToolError,
@@ -195,7 +195,7 @@ def test_search_documents_returns_truncated_passages_with_citations(
     assert results[0].chunk_id
 
     long_results = search_documents(db_conn, workspace_id, FixedEmbedder(), "nội dung dài")
-    assert MAX_PASSAGE_CHARS <= 1000
+    assert MAX_PASSAGE_CHARS >= 1200
     assert len(long_results[0].text) == MAX_PASSAGE_CHARS
 
 
@@ -218,6 +218,11 @@ def test_read_pages_returns_full_text_in_order_and_respects_workspace(
     assert "Phạm vi hợp đồng" in pages[0].text
     assert "Chiết khấu theo doanh số" in pages[1].text
     assert all(page.needs_ocr is False for page in pages)
+    assert len(pages[0].passage_ids) == 1
+    assert len(pages[1].passage_ids) == 1
+    assert (
+        get_chunk(db_conn, workspace_id=workspace_id, chunk_id=pages[0].passage_ids[0]) is not None
+    )
 
     long_pages = read_pages(db_conn, workspace_id, "long.pdf", 1, 1)
     assert len(long_pages[0].text) > 1500

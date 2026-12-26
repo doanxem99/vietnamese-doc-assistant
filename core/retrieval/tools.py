@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.llm import Embedder
 from core.models import FileRecord
@@ -45,6 +45,7 @@ class PageText(BaseModel):
     page_number: int
     text: str
     needs_ocr: bool = False
+    passage_ids: list[UUID] = Field(default_factory=list)
 
 
 class TableDescription(BaseModel):
@@ -183,7 +184,7 @@ def read_pages(
     record = _resolve_file(conn, workspace_uuid, file)
     rows = conn.execute(
         """
-        SELECT page_number, content, needs_ocr, chunk_index
+        SELECT id, page_number, content, needs_ocr, chunk_index
         FROM chunks
         WHERE workspace_id = %s AND file_id = %s
           AND page_number BETWEEN %s AND %s
@@ -206,6 +207,7 @@ def read_pages(
                 page_number=page_number,
                 text=text,
                 needs_ocr=any(bool(row["needs_ocr"]) for row in page_rows),
+                passage_ids=[UUID(str(row["id"])) for row in page_rows],
             )
         )
     return result

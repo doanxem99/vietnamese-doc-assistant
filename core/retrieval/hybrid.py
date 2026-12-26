@@ -7,9 +7,11 @@ from uuid import UUID
 import psycopg
 from pydantic import BaseModel, ConfigDict
 
+from core.ingestion.chunking import MAX_CHUNK_CHARS
+from core.ingestion.normalization import build_search_query_terms
 from core.llm import Embedder
 
-MAX_PASSAGE_CHARS = 1000
+MAX_PASSAGE_CHARS = MAX_CHUNK_CHARS
 CANDIDATE_LIMIT = 20
 RRF_K = 60
 
@@ -121,12 +123,16 @@ class HybridRetriever:
         file_pattern: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
+        terms = build_search_query_terms(query)
+        if not terms:
+            return []
+        tsquery = " || ".join("plainto_tsquery('simple', %s)" for _ in terms)
         conditions = [
             "c.workspace_id = %s",
             "c.needs_ocr = false",
-            "to_tsvector('simple', c.content) @@ plainto_tsquery('simple', %s)",
+            f"c.search_vector @@ ({tsquery})",
         ]
-        params: list[Any] = [query, workspace_id, query]
+        params: list[Any] = [*terms, workspace_id, *terms]
         if file_pattern is not None:
             conditions.append("f.original_name ILIKE %s")
             params.append(file_pattern)
@@ -134,8 +140,7 @@ class HybridRetriever:
         sql = f"""
             SELECT c.id AS chunk_id, c.file_id, f.original_name AS file_name,
                    f.file_type, c.page_number, c.section, c.content, c.needs_ocr,
-                   ts_rank_cd(to_tsvector('simple', c.content), plainto_tsquery('simple', %s))
-                       AS keyword_score
+                   ts_rank_cd(c.search_vector, ({tsquery})) AS keyword_score
             FROM chunks c
             JOIN files f ON f.id = c.file_id AND f.workspace_id = c.workspace_id
             WHERE {" AND ".join(conditions)}

@@ -19,6 +19,7 @@ from core.llm import ChatMessage, LLMClient, LLMProviderError, ToolCall
 from core.models import ConversationMessage
 from core.repository import append_agent_trace, create_run_log, finish_run_log
 from core.retrieval.hybrid import RetrievedChunk
+from core.retrieval.tools import PageText
 from core.sandbox.runner import (
     SANDBOX_UNAVAILABLE_ANSWER,
     RunPythonResult,
@@ -704,6 +705,21 @@ class Agent:
                 if tool_call.name == "search_documents" and is_search_result_list(output.data):
                     for chunk in output.data:
                         seen_chunks[chunk.chunk_id] = chunk
+                if tool_call.name == "read_pages" and isinstance(output.data, list):
+                    for page in output.data:
+                        if not isinstance(page, PageText):
+                            continue
+                        for passage_id in page.passage_ids:
+                            seen_chunks[passage_id] = RetrievedChunk(
+                                chunk_id=passage_id,
+                                file_id=page.file_id,
+                                file_name=page.file_name,
+                                page_number=page.page_number,
+                                section=None,
+                                text=page.text,
+                                score=0.0,
+                                needs_ocr=page.needs_ocr,
+                            )
 
                 if tool_call.name == "run_python":
                     if isinstance(output.data, RunPythonResult):
