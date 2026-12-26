@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Any, Literal
 from uuid import uuid4
 
 import psycopg
 
-from core.agent.loop import LIMIT_ANSWER, SEARCH_LIMIT_NOTE, Agent
+from core.agent.loop import LIMIT_ANSWER, SEARCH_LIMIT_NOTE, Agent, build_history_messages
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import ToolOutput
 from core.agent.verifier import REFUSAL_ANSWER
 from core.llm import ChatMessage, ChatResponse, TokenUsage, ToolCall, ToolDefinition
-from core.models import ChunkInsert
+from core.models import ChunkInsert, ConversationMessage
 from core.repository import (
     create_file,
     create_workspace,
@@ -966,6 +967,134 @@ def test_run_python_retry_is_allowed_and_artifact_verifies(
     assert result.verifier_passed is True
     assert result.artifacts == [success_run_id]
     assert len([call for call in toolkit.calls if call[0] == "run_python"]) == 2
+
+
+def _history_message(role: Literal["user", "assistant"], content: str) -> ConversationMessage:
+    return ConversationMessage(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        workspace_id=uuid4(),
+        role=role,
+        content=content,
+        citations=[],
+        artifacts=[],
+        created_at=datetime.now(UTC),
+    )
+
+
+def test_build_history_keeps_last_six_answered_messages_and_truncates() -> None:
+    messages = [
+        _history_message("user", "u0"),
+        _history_message("assistant", "a0"),
+        _history_message("user", "x" * 1500),
+        _history_message("assistant", "a1"),
+        _history_message("user", "u2"),
+        _history_message("assistant", "a2"),
+        _history_message("user", "unanswered"),
+    ]
+
+    history = build_history_messages(messages)
+
+    assert [message.role for message in history] == ["user", "assistant", "user", "assistant"]
+    assert history[0].content == "x" * 1000
+    assert history[1].content == "a1"
+    assert history[2].content == "u2"
+    assert history[3].content == "a2"
+    assert all("unanswered" not in (message.content or "") for message in history)
+    assert all("u0" not in (message.content or "") for message in history)
+
+
+def test_agent_places_history_between_system_prompt_and_new_question(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "History agent")
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    db_conn.commit()
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn thanh toán"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+        ]
+    )
+    history = [
+        ChatMessage(role="user", content="Khách hàng ký hợp đồng nào?"),
+        ChatMessage(role="assistant", content="Hợp đồng An Nhiên."),
+    ]
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        history=history,
+        today=date(2026, 12, 26),
+    ).run("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert result.verifier_passed is True
+    sent = llm.calls[0][0]
+    assert [message.role for message in sent] == ["system", "user", "assistant", "user"]
+    assert sent[1].content == "Khách hàng ký hợp đồng nào?"
+    assert sent[2].content == "Hợp đồng An Nhiên."
+    assert sent[3].content == "Thời hạn thanh toán là bao nhiêu ngày?"
+    assert "Lịch sử hội thoại chỉ để hiểu câu hỏi" in (sent[0].content or "")
+    assert "26/12/2026" in (sent[0].content or "")
+
+
+def test_agent_checker_rejects_number_only_from_history(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "History evidence")
+    db_conn.commit()
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    failing_answer = tool_response(
+        "final_answer",
+        {
+            "answer": "Giá sản phẩm là 500.000 đồng [1].",
+            "citations": [str(chunk.chunk_id)],
+            "artifacts": [],
+        },
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "giá sản phẩm"}),
+            failing_answer,
+            failing_answer,
+        ]
+    )
+    history = [
+        ChatMessage(role="user", content="Giá sản phẩm là bao nhiêu?"),
+        ChatMessage(role="assistant", content="Giá sản phẩm là 500.000 đồng."),
+    ]
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        history=history,
+    ).run("Nhắc lại giá sản phẩm?")
+
+    assert result.verifier_passed is False
+    assert any("500" in error for error in result.verifier_errors)
 
 
 def test_run_python_blocks_after_four_failed_attempts(

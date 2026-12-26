@@ -37,7 +37,12 @@ from apps.api.dependencies import (
     get_settings,
     get_storage,
 )
-from core.agent.loop import Agent, AgentRunResult
+from core.agent.loop import (
+    MAX_HISTORY_MESSAGES,
+    Agent,
+    AgentRunResult,
+    build_history_messages,
+)
 from core.agent.prompts import build_workspace_summary
 from core.agent.routing import route_llm
 from core.agent.tools import WorkspaceToolkit
@@ -73,6 +78,7 @@ from core.repository import (
     list_conversations,
     list_files,
     list_messages,
+    list_recent_messages,
     list_workspaces_for_user,
     reset_failed_file_for_retry,
     set_file_status,
@@ -80,6 +86,7 @@ from core.repository import (
 )
 from core.repository import create_workspace as insert_workspace
 from core.retrieval.hybrid import MAX_PASSAGE_CHARS, get_chunk
+from core.retrieval.tools import list_files as list_file_info
 from core.storage import ALLOWED_EXTENSIONS, FileStorage
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -739,6 +746,21 @@ def ask_question_endpoint(
                         yield _sse("error", {"message": CONVERSATION_NOT_FOUND})
                         return
                     conversation_id = existing_conversation.id
+                recent_messages = (
+                    list_recent_messages(
+                        conn,
+                        workspace_id=workspace_id,
+                        conversation_id=conversation_id,
+                        limit=MAX_HISTORY_MESSAGES,
+                    )
+                    if payload.conversation_id is not None
+                    else []
+                )
+                history = build_history_messages(recent_messages)
+                previous_question = next(
+                    (message.content for message in reversed(history) if message.role == "user"),
+                    None,
+                )
                 add_message(
                     conn,
                     conversation_id=conversation_id,
@@ -756,7 +778,11 @@ def ask_question_endpoint(
                     embedder=embedder,
                     sandbox_runner=sandbox_runner,
                 )
-                routed_llm, routing_decision = route_llm(llm, question)
+                routed_llm, routing_decision = route_llm(
+                    llm,
+                    question,
+                    previous_question=previous_question,
+                )
                 agent = Agent(
                     llm=routed_llm,
                     toolkit=toolkit,
@@ -764,9 +790,20 @@ def ask_question_endpoint(
                     workspace_id=workspace_id,
                     conversation_id=conversation_id,
                     workspace_summary=build_workspace_summary(conn, workspace_id),
+                    history=history,
                     routing_decision=routing_decision,
                 )
                 result = agent.run(question)
+                answer = result.answer
+                if result.refusal:
+                    not_ready = [
+                        info
+                        for info in list_file_info(conn, workspace_id)
+                        if info.status != "ready"
+                    ]
+                    if not_ready:
+                        names = ", ".join(f"{info.name} ({info.status})" for info in not_ready)
+                        answer = f"{answer}\n\nTệp chưa sẵn sàng: {names}."
                 citations: list[dict[str, Any]] = []
                 for citation_id in result.citations:
                     chunk = get_chunk(
@@ -802,13 +839,13 @@ def ask_question_endpoint(
                     conversation_id=conversation_id,
                     workspace_id=workspace_id,
                     role="assistant",
-                    content=result.answer,
+                    content=answer,
                     citations=citations,
                     artifacts=artifact_payloads,
                     run_id=result.run_id,
                 )
                 conn.commit()
-                for piece in _chunk_answer(result.answer):
+                for piece in _chunk_answer(answer):
                     yield _sse("answer_delta", {"text": piece})
 
                 yield _sse("citations", {"citations": citations})
@@ -818,7 +855,7 @@ def ask_question_endpoint(
                     {
                         "run_id": str(result.run_id),
                         "conversation_id": str(conversation_id),
-                        "answer": result.answer,
+                        "answer": answer,
                         "verifier_passed": result.verifier_passed,
                         "verifier_errors": result.verifier_errors,
                         "limit_reached": result.limit_reached,

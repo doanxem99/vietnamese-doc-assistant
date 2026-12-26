@@ -2,19 +2,21 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.agent.prompts import system_prompt_with_workspace, verifier_retry_message
+from core.agent.prompts import system_prompt_with_workspace, verifier_retry_message, vietnam_today
 from core.agent.routing import RoutingDecision
 from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
 from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
 from core.llm import ChatMessage, LLMClient, ToolCall
+from core.models import ConversationMessage
 from core.repository import append_agent_trace, create_run_log, finish_run_log
 from core.retrieval.hybrid import RetrievedChunk
 from core.sandbox.runner import RunPythonResult
@@ -23,6 +25,8 @@ MAX_TOOL_CALLS = 12
 MAX_SEARCH_CALLS = 2
 MAX_SECONDS = 120.0
 MAX_RUN_PYTHON_RETRIES = 3
+MAX_HISTORY_MESSAGES = 6
+MAX_HISTORY_CHARS = 1000
 SEARCH_LIMIT_NOTE = (
     "Đã đủ lượt search_documents. Hãy gọi final_answer ngay với kết quả đã có hoặc câu từ chối."
 )
@@ -86,6 +90,35 @@ def _parse_uuid_list(value: Any, label: str) -> tuple[list[UUID], list[str]]:
     return ids, errors
 
 
+def build_history_messages(
+    messages: Sequence[ConversationMessage],
+    *,
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_chars: int = MAX_HISTORY_CHARS,
+) -> list[ChatMessage]:
+    recent = list(messages[-max_messages:])
+    history: list[ChatMessage] = []
+    index = 0
+    while index < len(recent):
+        message = recent[index]
+        if message.role == "user" and (
+            index + 1 < len(recent)
+            and recent[index + 1].role == "assistant"
+            and recent[index + 1].content.strip()
+        ):
+            history.append(ChatMessage(role="user", content=message.content[:max_chars]))
+            history.append(
+                ChatMessage(
+                    role="assistant",
+                    content=recent[index + 1].content[:max_chars],
+                )
+            )
+            index += 2
+            continue
+        index += 1
+    return history
+
+
 class Agent:
     def __init__(
         self,
@@ -96,6 +129,8 @@ class Agent:
         workspace_id: UUID,
         conversation_id: UUID | None = None,
         workspace_summary: str | None = None,
+        history: Sequence[ChatMessage] = (),
+        today: date | None = None,
         max_tool_calls: int = MAX_TOOL_CALLS,
         max_search_calls: int = MAX_SEARCH_CALLS,
         max_seconds: float = MAX_SECONDS,
@@ -108,6 +143,8 @@ class Agent:
         self._workspace_id = workspace_id
         self._conversation_id = conversation_id
         self._workspace_summary = workspace_summary
+        self._history = list(history)
+        self._today = today or vietnam_today()
         self._max_tool_calls = max_tool_calls
         self._max_search_calls = max_search_calls
         self._max_seconds = max_seconds
@@ -145,11 +182,20 @@ class Agent:
         search_call_count = 0
         verifier_attempts = 0
         failed_python_streak = 0
+        history_messages = [
+            ChatMessage(
+                role=message.role,
+                content=(message.content or "")[:MAX_HISTORY_CHARS],
+            )
+            for message in self._history
+            if message.role in ("user", "assistant") and (message.content or "").strip()
+        ]
         messages: list[ChatMessage] = [
             ChatMessage(
                 role="system",
-                content=system_prompt_with_workspace(self._workspace_summary),
+                content=system_prompt_with_workspace(self._workspace_summary, today=self._today),
             ),
+            *history_messages,
             ChatMessage(role="user", content=question),
         ]
 
@@ -307,6 +353,7 @@ class Agent:
                 run_python_run_ids=run_python_run_ids,
                 question=question,
                 extra_errors=extra_errors,
+                today=self._today,
             )
             step_result = json.dumps(
                 {"passed": verifier.passed, "errors": verifier.errors},
@@ -386,6 +433,7 @@ class Agent:
                     run_python_outputs=run_python_outputs,
                     run_python_run_ids=run_python_run_ids,
                     question=question,
+                    today=self._today,
                 )
                 step_result = json.dumps(
                     {"passed": verifier.passed, "errors": verifier.errors},
@@ -436,6 +484,7 @@ class Agent:
                         run_python_run_ids=run_python_run_ids,
                         question=question,
                         extra_errors=extra_errors,
+                        today=self._today,
                     )
                     step_result = json.dumps(
                         {"passed": verifier.passed, "errors": verifier.errors},

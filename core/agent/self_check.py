@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import date
 from uuid import UUID
 
 from core.agent.verifier import VerifierResult, extract_numbers, verify_answer
@@ -119,6 +120,7 @@ def self_check_answer(
     run_python_run_ids: Sequence[UUID],
     question: str = "",
     extra_errors: Sequence[str] = (),
+    today: date | None = None,
 ) -> VerifierResult:
     base = verify_answer(
         answer=answer,
@@ -129,6 +131,7 @@ def self_check_answer(
         run_python_run_ids=run_python_run_ids,
         question=question,
         extra_errors=extra_errors,
+        today=today,
     )
     errors = list(base.errors)
     for match in _CITATION_MARKER_RE.finditer(answer):

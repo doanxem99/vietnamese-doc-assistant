@@ -304,7 +304,7 @@ export function ChatPanel({
                       </p>
                     ) : null}
                     {message.refusal ? (
-                      <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium text-warn-ink">
+                      <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium whitespace-pre-line text-warn-ink">
                         {message.content}
                       </p>
                     ) : (

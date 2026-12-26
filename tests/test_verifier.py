@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -261,6 +262,42 @@ def test_verifier_accepts_question_and_citation_metadata_numbers() -> None:
         run_python_run_ids=[],
     )
     assert result.passed is True, result.errors
+
+
+def test_verifier_allows_vietnam_today_date_numbers() -> None:
+    chunk = make_chunk("Hợp đồng có hiệu lực từ năm 2026.")
+
+    with_today = verify_answer(
+        answer="Hôm nay là ngày 26/12/2026 [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+        today=date(2026, 12, 26),
+    )
+    assert with_today.passed is True, with_today.errors
+
+    without_today = verify_answer(
+        answer="Hôm nay là ngày 26/12/2026 [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert without_today.passed is False
+
+    self_checked = self_check_answer(
+        answer="Hôm nay là ngày 26/12/2026 [1].",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+        today=date(2026, 12, 26),
+    )
+    assert self_checked.passed is True, self_checked.errors
 
 
 def test_prune_citations_keeps_at_least_one_citation_for_answer() -> None:

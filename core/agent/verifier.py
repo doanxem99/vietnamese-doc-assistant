@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
@@ -242,6 +243,7 @@ def verify_answer(
     run_python_run_ids: Sequence[UUID],
     question: str = "",
     extra_errors: Sequence[str] = (),
+    today: date | None = None,
 ) -> VerifierResult:
     errors: list[str] = list(extra_errors)
     stripped = answer.strip()
@@ -276,6 +278,8 @@ def verify_answer(
         *_question_values(question),
         *_parse_python_numbers(run_python_outputs),
     ]
+    if today is not None:
+        evidence.extend(_question_values(today.strftime("%d/%m/%Y")))
     for group in answer_candidates:
         if not any(_matches(candidate, evidence) for candidate in group):
             token = group[0][3]

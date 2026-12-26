@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,11 @@ from core.retrieval.tools import list_files as list_file_info
 
 _WORKSPACE_SUMMARY_CACHE_MAX = 64
 _WORKSPACE_SUMMARY_CACHE: dict[tuple[UUID, str], str | None] = {}
+_VIETNAM_TZ = timezone(timedelta(hours=7))
+
+
+def vietnam_today() -> date:
+    return datetime.now(_VIETNAM_TZ).date()
 
 
 def clear_workspace_summary_cache() -> None:
@@ -196,10 +202,13 @@ def build_workspace_summary(
         for info in infos:
             block: list[str] = []
             if info.file_type in {"pdf", "docx"}:
-                block.append(f"- {info.name} ({info.file_type}, {info.page_count or 0} trang)")
+                block.append(
+                    f"- {info.name} ({info.file_type}, {info.page_count or 0} trang) "
+                    f"[trạng thái: {info.status}]"
+                )
                 blocks.append((info.name, block))
                 continue
-            block.append(f"- {info.name} ({info.file_type})")
+            block.append(f"- {info.name} ({info.file_type}) [trạng thái: {info.status}]")
             record = records.get(info.file_id)
             profile = record.profile if record is not None else None
             raw_sheets = profile.get("sheets") if isinstance(profile, dict) else None
@@ -250,10 +259,20 @@ def build_workspace_summary(
     return summary
 
 
-def system_prompt_with_workspace(workspace_summary: str | None) -> str:
-    if not workspace_summary or not workspace_summary.strip():
-        return SYSTEM_PROMPT
-    return f"{SYSTEM_PROMPT}\n{workspace_summary.strip()}"
+def system_prompt_with_workspace(
+    workspace_summary: str | None,
+    *,
+    today: date | None = None,
+) -> str:
+    day = today or vietnam_today()
+    sections = [
+        SYSTEM_PROMPT,
+        f"Hôm nay là ngày {day.strftime('%d/%m/%Y')} (giờ Việt Nam).",
+        "Lịch sử hội thoại chỉ để hiểu câu hỏi; mọi dẫn chứng phải lấy từ lượt chạy này.",
+    ]
+    if workspace_summary and workspace_summary.strip():
+        sections.append(workspace_summary.strip())
+    return "\n".join(sections)
 
 
 def verifier_retry_message(errors: Sequence[str]) -> str:

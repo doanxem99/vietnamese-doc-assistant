@@ -338,6 +338,22 @@ def list_messages(
     return [ConversationMessage.model_validate(row) for row in rows]
 
 
+def list_recent_messages(
+    conn: psycopg.Connection[Any],
+    *,
+    workspace_id: UUID | str,
+    conversation_id: UUID | str,
+    limit: int = 6,
+) -> list[ConversationMessage]:
+    rows = conn.execute(
+        f"SELECT {_MESSAGE_COLUMNS} FROM messages "
+        "WHERE workspace_id = %s AND conversation_id = %s "
+        "ORDER BY created_at DESC, id DESC LIMIT %s",
+        (_as_uuid(workspace_id), _as_uuid(conversation_id), limit),
+    ).fetchall()
+    return [ConversationMessage.model_validate(row) for row in reversed(rows)]
+
+
 def delete_user_account(
     conn: psycopg.Connection[Any],
     *,

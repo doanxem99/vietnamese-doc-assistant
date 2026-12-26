@@ -30,6 +30,7 @@ class ScriptedLLM:
     ) -> None:
         self.responses = list(responses)
         self.calls = 0
+        self.message_batches: list[list[ChatMessage]] = []
         self.chat_model = chat_model
         self.cheap_model = cheap_model
         self.models: list[str | None] = []
@@ -43,7 +44,8 @@ class ScriptedLLM:
         session_id: str | None = None,
         model: str | None = None,
     ) -> ChatResponse:
-        del messages, tools, temperature, session_id
+        self.message_batches.append(list(messages))
+        del tools, temperature, session_id
         self.calls += 1
         self.models.append(model)
         return self.responses.pop(0)

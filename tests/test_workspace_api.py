@@ -10,10 +10,11 @@ import pandas as pd
 import psycopg
 import redis
 from fastapi.testclient import TestClient
-from helpers import signup_user
+from helpers import FixedEmbedder, ScriptedLLM, parse_sse, signup_user, tool_response
 
 from apps.api.config import Settings
 from apps.api.main import create_app
+from core.agent.verifier import REFUSAL_ANSWER
 from core.ingestion.profiling import profile_spreadsheet
 from core.queue import INGESTION_QUEUE_KEY
 from core.repository import (
@@ -456,6 +457,55 @@ def test_delete_workspace_keeps_row_when_disk_cleanup_fails(
     response = api_client.delete(f"/workspaces/{workspace_id}")
     assert response.status_code == 500
     assert api_client.get(f"/workspaces/{workspace_id}/files").status_code == 200
+
+
+def test_refusal_names_files_that_are_not_ready(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedLLM(
+        [
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            )
+        ]
+    )
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=tmp_path / "artifacts",
+    )
+    app = create_app(settings, llm=llm, embedder=FixedEmbedder())
+    with TestClient(app) as client:
+        signup_user(client, email="pending-refusal@example.com")
+        workspace_id = create_workspace(client, "Pending refusal workspace")
+        create_file(
+            db_conn,
+            workspace_id=UUID(workspace_id),
+            original_name="pending.pdf",
+            file_type="pdf",
+            size_bytes=10,
+            storage_path=f"{workspace_id}/pending.pdf",
+        )
+        db_conn.commit()
+
+        response = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": "Tệp này nói gì?"},
+        )
+        assert response.status_code == 200, response.text
+        events = parse_sse(response.text)
+        done = events[-1][1]
+        assert REFUSAL_ANSWER in done["answer"]
+        assert "pending.pdf (queued)" in done["answer"]
+
+        conversation_id = done["conversation_id"]
+        detail = client.get(f"/workspaces/{workspace_id}/conversations/{conversation_id}")
+        assert detail.status_code == 200
+        assistant = detail.json()["messages"][-1]
+        assert "pending.pdf (queued)" in assistant["content"]
 
 
 def test_failed_file_can_be_retried_and_requeued(
