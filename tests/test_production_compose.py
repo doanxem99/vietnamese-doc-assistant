@@ -31,8 +31,9 @@ def test_production_compose_and_proxy_files_cover_required_services() -> None:
     assert "${OPENCODE_API_KEY:?Set OPENCODE_API_KEY in .env.prod}" in compose
     assert "docker-cli" in api_dockerfile
     assert "--proxy-headers" in api_dockerfile
-    assert "--forwarded-allow-ips=172.30.0.10" in api_dockerfile
+    assert "--forwarded-allow-ips=172.30.0.10" not in api_dockerfile
     assert "--forwarded-allow-ips=*" not in api_dockerfile
+    assert "header_up X-Forwarded-For {remote_host}" in caddy
     assert 'SIGNUP_ENABLED: "false"' in compose
     assert 'TRUSTED_PROXY_IPS: "172.30.0.10"' in compose
     assert "172.30.0.10" in compose

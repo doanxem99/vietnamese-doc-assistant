@@ -99,9 +99,6 @@ class RateLimiter:
         self._acquire_running_script = self._client.register_script(_ACQUIRE_RUNNING_SCRIPT)
         self._release_running_script = self._client.register_script(_RELEASE_RUNNING_SCRIPT)
 
-    def reset(self, key: str) -> None:
-        self._client.delete(key)
-
     def allow(self, key: str, *, limit: int, window_seconds: int) -> bool:
         if limit <= 0:
             return False

@@ -54,7 +54,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod exec api \
   --password 'new-strong-password'
 ```
 
-After creating an admin account, open `https://your-domain.example/login` and sign in, then `/admin`. The API runs with `--proxy-headers --forwarded-allow-ips=172.30.0.10` and Caddy has the fixed `172.30.0.10` address on the `172.30.0.0/24` `backend` network, so forwarded client IPs are accepted only from Caddy. Caddy limits request bodies to 25 MB; the app enforces login/sign-up rate limits per client IP, 30 questions per user per UTC day, 2 running questions per user and 20 total, 4,000-character questions, and 12,000-character `read_pages` results. Caddy does not add rate limiting.
+After creating an admin account, open `https://your-domain.example/login` and sign in, then `/admin`. Caddy has the fixed `172.30.0.10` address on the `172.30.0.0/24` `backend` network and overwrites `X-Forwarded-For` with `{remote_host}`. The API runs with `--proxy-headers` default loopback-only forwarded trust, so uvicorn leaves Caddy as the peer; the app trusts forwarded client IPs only from `TRUSTED_PROXY_IPS=172.30.0.10` and reads the rightmost valid header entry. Caddy limits request bodies to 25 MB; the app enforces login/sign-up rate limits per client IP, 30 questions per user per UTC day, 2 running questions per user and 20 total, 4,000-character questions, and 12,000-character `read_pages` results. Caddy does not add rate limiting.
 
 Optional: load the synthetic sample workspace through the public API:
 

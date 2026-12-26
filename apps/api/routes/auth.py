@@ -170,7 +170,6 @@ def login_endpoint(
     password_ok = verify_password(payload.password, stored_hash)
     if user is None or not password_ok:
         raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS)
-    limiter.reset(login_key)
     _start_session(db, user=user, settings=settings, response=response)
     return _public_user(user)
 

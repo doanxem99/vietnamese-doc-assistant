@@ -234,12 +234,12 @@ def test_auth_rate_limits_are_per_proxy_client_ip_and_clear_messages(
             headers={"X-Forwarded-For": "198.51.100.12"},
         )
         assert success.status_code == 200
-        after_success_failure = client.post(
+        after_limit = client.post(
             "/auth/login",
-            json={"email": "successful-login@example.com", "password": "wrong-password"},
+            json={"email": "successful-login@example.com", "password": "mat-khau-du-8"},
             headers={"X-Forwarded-For": "198.51.100.12"},
         )
-        assert after_success_failure.status_code == 401
+        assert after_limit.status_code == 429
 
         for index in range(DEFAULT_SIGNUP_RATE_LIMIT):
             response = client.post(

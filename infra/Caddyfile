@@ -7,7 +7,9 @@
 
 	@api path /auth/* /workspaces /workspaces/* /admin/* /health /docs /docs/* /openapi.json
 	handle @api {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	handle {

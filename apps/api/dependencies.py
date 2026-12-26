@@ -75,9 +75,6 @@ def get_current_user(
     request: Request,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> UserRecord:
-    cached = getattr(request.state, "current_user", None)
-    if isinstance(cached, UserRecord):
-        return cached
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)
