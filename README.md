@@ -82,6 +82,15 @@ For a single-server production deployment with Caddy HTTPS, API Docker-sandbox w
 ```bash
 docker build -f infra/Dockerfile.sandbox -t vda-sandbox:local .
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec api \
+  python -m apps.api.accounts create-user --email you@example.com --password 'replace-with-strong-password'
+```
+
+Production Compose sets `SIGNUP_ENABLED=false`, so public sign-up is refused and the operator command creates accounts. Reset a password (this also ends all of that user's sessions) with:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec api \
+  python -m apps.api.accounts reset-password --email you@example.com --password 'new-strong-password'
 ```
 
 Owner deferred cloud provisioning and deployment on 2026-12-24. Local-only phase 3 acceptance and the demo passed on `http://localhost:3000`; see `docs/results.md` and `docs/impl/2026-12-24-issue-28-local-acceptance.md`. The production compose stack remains validated locally only; no public URL, live HTTPS certificate, or deployed backup job exists.
@@ -111,7 +120,7 @@ npm run build
 
 The public privacy page at `/privacy` names where files, embeddings, conversations, and artifacts are stored and which OpenCode Go models receive content. Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
 
-Known auth limitations: email verification, password reset, and application-level login rate limiting are not included yet; the production deployment step adds proxy hardening.
+Known auth limitations: email verification and self-service password reset by email are not included. Production Compose closes sign-up (`SIGNUP_ENABLED=false`); operators create accounts and reset passwords with `python -m apps.api.accounts`. Caddy only terminates HTTPS, routes requests, and caps request bodies at 25 MB; rate limits and concurrency limits run in the app with Redis counters (login/sign-up per client IP, 30 questions per user per day, 2 running questions per user and 20 total), and questions are capped at 4,000 characters.
 
 ## Repository map
 

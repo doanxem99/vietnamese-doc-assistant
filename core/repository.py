@@ -129,6 +129,31 @@ def create_user(
     return UserRecord.model_validate(row)
 
 
+def update_user_password(
+    conn: psycopg.Connection[Any],
+    *,
+    user_id: UUID,
+    password_hash: str,
+) -> UserRecord | None:
+    row = conn.execute(
+        f"UPDATE users SET password_hash = %s WHERE id = %s RETURNING {_USER_COLUMNS}",
+        (password_hash, user_id),
+    ).fetchone()
+    return UserRecord.model_validate(row) if row is not None else None
+
+
+def delete_sessions_for_user(
+    conn: psycopg.Connection[Any],
+    *,
+    user_id: UUID,
+) -> int:
+    rows = conn.execute(
+        "DELETE FROM sessions WHERE user_id = %s RETURNING id",
+        (user_id,),
+    ).fetchall()
+    return len(rows)
+
+
 def get_user_by_email(
     conn: psycopg.Connection[Any],
     email: str,

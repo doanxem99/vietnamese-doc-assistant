@@ -34,9 +34,15 @@ from apps.api.dependencies import (
     get_embedder,
     get_llm,
     get_queue,
+    get_rate_limiter,
     get_sandbox_runner,
     get_settings,
     get_storage,
+)
+from apps.api.limits import (
+    DAILY_QUESTION_LIMIT_MESSAGE,
+    RUNNING_TOTAL_LIMIT_MESSAGE,
+    RUNNING_USER_LIMIT_MESSAGE,
 )
 from core.agent.loop import (
     MAX_HISTORY_MESSAGES,
@@ -47,6 +53,7 @@ from core.agent.loop import (
 from core.agent.prompts import build_workspace_summary
 from core.agent.routing import route_llm
 from core.agent.tools import WorkspaceToolkit
+from core.auth import AUTH_REQUIRED_MESSAGE, SESSION_COOKIE_NAME, hash_session_token
 from core.export import (
     ExportChart,
     ExportMessage,
@@ -75,6 +82,7 @@ from core.repository import (
     get_conversation,
     get_file,
     get_run_log,
+    get_user_by_session_hash,
     get_workspace_for_user,
     list_conversations,
     list_files,
@@ -108,6 +116,8 @@ def _require_workspace(
 
 
 MAX_UPLOAD_ERROR = "Tệp vượt quá giới hạn 20 MB"
+MAX_QUESTION_CHARS = 4000
+QUESTION_TOO_LONG_MESSAGE = "Câu hỏi không được vượt quá 4000 ký tự."
 INVALID_TYPE_ERROR = "Định dạng tệp không được hỗ trợ"
 INVALID_CONTENT_ERROR = "Nội dung tệp không hợp lệ hoặc không khớp định dạng"
 EMPTY_FILE_ERROR = "Tệp rỗng"
@@ -233,6 +243,8 @@ class AskRequest(BaseModel):
         stripped = value.strip()
         if not stripped:
             raise ValueError("Câu hỏi không được để trống")
+        if len(stripped) > MAX_QUESTION_CHARS:
+            raise ValueError(QUESTION_TOO_LONG_MESSAGE)
         return stripped
 
 
@@ -712,18 +724,60 @@ def export_conversation_endpoint(
     )
 
 
+def _short_auth_user(settings: Settings, request: Request) -> UserRecord:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as auth_conn:
+        user = get_user_by_session_hash(auth_conn, hash_session_token(token))
+    if user is None:
+        raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)
+    return user
+
+
 @router.post("/{workspace_id}/questions")
 def ask_question_endpoint(
     workspace_id: UUID,
     payload: AskRequest,
     request: Request,
-    current_user: CurrentUser,
 ) -> StreamingResponse:
     settings: Settings = request.app.state.settings
-    run_conn = psycopg.connect(settings.database_url, row_factory=dict_row)
-    try:
-        if get_workspace_for_user(run_conn, workspace_id, current_user.id) is None:
+    limiter = get_rate_limiter(request)
+    user = _short_auth_user(settings, request)
+
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as setup_conn:
+        if get_workspace_for_user(setup_conn, workspace_id, user.id) is None:
             raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
+        if (
+            payload.conversation_id is not None
+            and get_conversation(
+                setup_conn,
+                workspace_id=workspace_id,
+                conversation_id=payload.conversation_id,
+            )
+            is None
+        ):
+            raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+
+    limiter_state, slot_token = limiter.acquire_running(user.id)
+    if limiter_state == "user_limit":
+        raise HTTPException(status_code=429, detail=RUNNING_USER_LIMIT_MESSAGE)
+    if limiter_state == "global_limit":
+        raise HTTPException(status_code=429, detail=RUNNING_TOTAL_LIMIT_MESSAGE)
+    slot_released = False
+
+    def release_slot() -> None:
+        nonlocal slot_released
+        if not slot_released:
+            slot_released = True
+            limiter.release_running(user.id, slot_token)
+
+    try:
+        run_conn = psycopg.connect(settings.database_url, row_factory=dict_row)
+    except Exception:
+        release_slot()
+        raise
+    try:
         conversation_id: UUID
         if payload.conversation_id is None:
             conversation = create_conversation(
@@ -748,16 +802,15 @@ def ask_question_endpoint(
         if lock_row is None or not lock_row["locked"]:
             raise HTTPException(status_code=409, detail=CONVERSATION_BUSY)
         run_conn.commit()
-    except Exception:
-        run_conn.close()
-        raise
-
-    try:
+        if not limiter.consume_daily_question(user.id, limit=settings.question_daily_limit):
+            raise HTTPException(status_code=429, detail=DAILY_QUESTION_LIMIT_MESSAGE)
         llm = get_llm(request)
         embedder = get_embedder(request)
         sandbox_runner = get_sandbox_runner(request)
     except Exception:
+        run_conn.rollback()
         run_conn.close()
+        release_slot()
         raise
     question = payload.question
 
@@ -934,6 +987,7 @@ def ask_question_endpoint(
             close_run_connection()
 
     def close_run_connection() -> None:
+        release_slot()
         if not getattr(run_conn, "closed", False):
             run_conn.close()
 

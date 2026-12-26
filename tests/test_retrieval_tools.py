@@ -19,6 +19,8 @@ from core.repository import (
 from core.retrieval.hybrid import MAX_PASSAGE_CHARS, get_chunk
 from core.retrieval.tools import (
     MAX_DATAFRAME_ROWS,
+    MAX_READ_PAGES_CHARS,
+    READ_PAGES_TRUNCATION_NOTE,
     ToolError,
     describe_table,
     list_files,
@@ -235,6 +237,48 @@ def test_read_pages_returns_full_text_in_order_and_respects_workspace(
         read_pages(db_conn, other_workspace.id, "contract.pdf", 1, 2)
     with pytest.raises(ToolError):
         read_pages(db_conn, workspace_id, "contract.pdf", 2, 1)
+
+
+def test_read_pages_caps_result_at_12000_with_continue_note(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Long pages")
+    file_id = _make_file(
+        db_conn,
+        workspace_id=workspace.id,
+        name="long.pdf",
+        file_type="pdf",
+    )
+    replace_chunks(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=file_id,
+        chunks=[
+            ChunkInsert(
+                page_number=1,
+                section=None,
+                chunk_index=0,
+                content="A" * 9000,
+                embedding=[1.0, 0.0, 0.0],
+            ),
+            ChunkInsert(
+                page_number=2,
+                section=None,
+                chunk_index=1,
+                content="B" * 9000,
+                embedding=[1.0, 0.0, 0.0],
+            ),
+        ],
+    )
+    db_conn.commit()
+
+    pages = read_pages(db_conn, workspace.id, "long.pdf", 1, 2)
+
+    assert pages
+    total = sum(len(page.text) for page in pages)
+    assert total <= MAX_READ_PAGES_CHARS
+    assert any(READ_PAGES_TRUNCATION_NOTE in page.text for page in pages)
+    assert pages[0].text.startswith("A")
 
 
 def test_describe_table_returns_profile_and_limits_sample_rows(

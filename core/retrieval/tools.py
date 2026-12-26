@@ -13,6 +13,8 @@ from core.repository import FILE_COLUMNS, get_file
 from core.retrieval.hybrid import HybridRetriever, RetrievedChunk
 
 MAX_DATAFRAME_ROWS = 10
+MAX_READ_PAGES_CHARS = 12000
+READ_PAGES_TRUNCATION_NOTE = "\n\n[Còn nội dung tiếp theo. Hãy gọi read_pages cho phần còn lại.]"
 
 
 class ToolError(RuntimeError):
@@ -197,9 +199,13 @@ def read_pages(
         page_number = int(row["page_number"])
         pages.setdefault(page_number, []).append(row)
     result: list[PageText] = []
-    for page_number in sorted(pages):
-        page_rows = pages[page_number]
-        text = "\n\n".join(str(row["content"]) for row in page_rows if str(row["content"]).strip())
+    ordered_pages = sorted(pages.items())
+    full_texts = [
+        "\n\n".join(str(row["content"]) for row in page_rows if str(row["content"]).strip())
+        for _, page_rows in ordered_pages
+    ]
+    limited_texts, _ = _limit_page_texts(full_texts)
+    for (page_number, page_rows), text in zip(ordered_pages, limited_texts, strict=False):
         result.append(
             PageText(
                 file_id=record.id,
@@ -211,6 +217,24 @@ def read_pages(
             )
         )
     return result
+
+
+def _limit_page_texts(texts: list[str]) -> tuple[list[str], bool]:
+    if sum(len(text) for text in texts) <= MAX_READ_PAGES_CHARS:
+        return texts, False
+    budget = MAX_READ_PAGES_CHARS - len(READ_PAGES_TRUNCATION_NOTE)
+    limited: list[str] = []
+    for text in texts:
+        if budget <= 0:
+            if limited:
+                limited[-1] = f"{limited[-1]}{READ_PAGES_TRUNCATION_NOTE}"
+            return limited, True
+        if len(text) > budget:
+            limited.append(f"{text[:budget]}{READ_PAGES_TRUNCATION_NOTE}")
+            return limited, True
+        limited.append(text)
+        budget -= len(text)
+    return limited, True
 
 
 def describe_table(

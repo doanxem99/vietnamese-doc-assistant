@@ -43,13 +43,18 @@ curl -sS -w '\nHTTP %{http_code}\n' https://your-domain.example/workspaces
 
 The `/workspaces` request without a session must return HTTP 401 JSON from FastAPI, not an HTML 404 from Next.js.
 
-Caddy obtains and renews the TLS certificate automatically once DNS points at the server and ports 80/443 are reachable. Sign up the first account in the browser, promote it to admin, and open `/admin`:
+Caddy obtains and renews the TLS certificate automatically once DNS points at the server and ports 80/443 are reachable. Public sign-up is closed in production (`SIGNUP_ENABLED=false`). Create the first account (or reset any password and end that user's sessions) with the operator command:
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec db \
-  psql -U app -d vietnamese_doc_assistant \
-  -c "UPDATE users SET is_admin = true WHERE email = 'you@example.com';"
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec api \
+  python -m apps.api.accounts create-user --email you@example.com \
+  --password 'replace-with-strong-password' --admin
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec api \
+  python -m apps.api.accounts reset-password --email you@example.com \
+  --password 'new-strong-password'
 ```
+
+After creating an admin account, open `https://your-domain.example/login` and sign in, then `/admin`. Caddy has the fixed `172.30.0.10` address on the `172.30.0.0/24` `backend` network and overwrites `X-Forwarded-For` with `{remote_host}`. The API runs with `--proxy-headers` default loopback-only forwarded trust, so uvicorn leaves Caddy as the peer; the app trusts forwarded client IPs only from `TRUSTED_PROXY_IPS=172.30.0.10` and reads the rightmost valid header entry. Caddy limits request bodies to 25 MB; the app enforces login/sign-up rate limits per client IP, 30 questions per user per UTC day, 2 running questions per user and 20 total, 4,000-character questions, and 12,000-character `read_pages` results. Caddy does not add rate limiting.
 
 Optional: load the synthetic sample workspace through the public API:
 

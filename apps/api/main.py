@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
+from apps.api.limits import RateLimiter
+from apps.api.middleware import RequestGuardMiddleware
 from apps.api.routes.admin import router as admin_router
 from apps.api.routes.auth import router as auth_router
 from apps.api.routes.workspaces import router as workspaces_router
@@ -30,6 +32,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     close = getattr(queue, "close", None)
     if callable(close):
         close()
+    limiter: Any = getattr(app.state, "rate_limiter", None)
+    close_limiter = getattr(limiter, "close", None)
+    if callable(close_limiter):
+        close_limiter()
 
 
 def create_app(
@@ -44,6 +50,7 @@ def create_app(
         title="Vietnamese Document Assistant API",
         lifespan=lifespan,
     )
+    application.add_middleware(RequestGuardMiddleware, settings=resolved_settings)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
@@ -54,6 +61,7 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.storage = FileStorage(resolved_settings.upload_dir)
     application.state.queue = RedisJobQueue(resolved_settings.redis_url)
+    application.state.rate_limiter = RateLimiter(resolved_settings.redis_url)
     application.state.sandbox_runner = sandbox_runner or SandboxRunner(
         upload_dir=resolved_settings.upload_dir,
         artifact_root=resolved_settings.artifact_root,
