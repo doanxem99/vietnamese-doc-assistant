@@ -15,6 +15,7 @@ from core.agent.loop import Agent, AgentRunResult
 from core.agent.prompts import build_workspace_summary
 from core.agent.routing import route_llm
 from core.agent.tools import WorkspaceToolkit
+from core.ingestion.ocr import create_default_ocr_engine
 from core.ingestion.pipeline import process_ingestion_job
 from core.llm import OpenCodeGoClient, OpenCodeGoConfig
 from core.queue import IngestionJob
@@ -232,6 +233,7 @@ def _build_real_runner(
         image=settings.sandbox_image,
     )
     storage = FileStorage(settings.upload_dir)
+    ocr_engine = create_default_ocr_engine()
     files = ensure_sample_data(data_dir)
 
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
@@ -287,6 +289,7 @@ def _build_real_runner(
                 job=IngestionJob(file_id=file_record.id, workspace_id=workspace.id),
                 storage=storage,
                 embedder=provider,
+                ocr_engine=ocr_engine,
             )
             conn.commit()
             if outcome.status != "ready":
