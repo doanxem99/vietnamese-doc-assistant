@@ -116,7 +116,21 @@ class Worker:
                     status="failed",
                     error=PERMANENT_TIMEOUT_MESSAGE,
                 )
-            status, payload = receive_conn.recv()
+            try:
+                status, payload = receive_conn.recv()
+            except (EOFError, OSError):
+                error = "Không thể xử lý tệp. Vui lòng thử lại sau."
+                with psycopg.connect(self._settings.database_url, row_factory=dict_row) as conn:
+                    set_file_status(
+                        conn,
+                        workspace_id=job.workspace_id,
+                        file_id=job.file_id,
+                        status="failed",
+                        error_message=error,
+                        retryable=True,
+                    )
+                    conn.commit()
+                return IngestionOutcome(file_id=job.file_id, status="failed", error=error)
         finally:
             receive_conn.close()
             process.join(timeout=5)
