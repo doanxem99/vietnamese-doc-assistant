@@ -31,7 +31,12 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "file_filter": {"type": "string"},
+                "file_filter": {
+                    "type": "string",
+                    "description": (
+                        "Optional file name fragment; one customer's contract is one file."
+                    ),
+                },
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -39,7 +44,9 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
     ),
     ToolDefinition(
         name="read_pages",
-        description="Read full text of pages from a document.",
+        description=(
+            "Read full text of pages from a document. Returns passage_ids that can be cited."
+        ),
         parameters={
             "type": "object",
             "properties": {

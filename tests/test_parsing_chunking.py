@@ -251,7 +251,9 @@ def test_parse_document_dispatches_by_type(docs_dir: Path) -> None:
         parse_document(docs_dir / "internal_policy.pdf", "txt")
 
 
-def test_chunk_document_preserves_page_numbers_sections_and_normalizes(docs_dir: Path) -> None:
+def test_chunk_document_preserves_page_numbers_sections_and_original_text(
+    docs_dir: Path,
+) -> None:
     chunks = chunk_document(parse_pdf(docs_dir / "customer_contract_an_nhien.pdf"))
 
     assert chunks
@@ -263,11 +265,48 @@ def test_chunk_document_preserves_page_numbers_sections_and_normalizes(docs_dir:
         chunk.page_number == 3 and chunk.section and "Điều 3" in chunk.section for chunk in chunks
     )
     all_text = "\n".join(chunk.content for chunk in chunks)
-    assert "2026-01-05" in all_text
-    assert "05/01/2026" not in all_text
-    assert "100000000" in all_text
-    assert "100.000.000" not in all_text
+    assert "05/01/2026" in all_text
+    assert "2026-01-05" not in all_text
+    assert "100.000.000" in all_text
+    assert "100000000" not in all_text
+    assert any("\n" in chunk.content for chunk in chunks)
     assert [chunk.chunk_index for chunk in chunks] == list(range(len(chunks)))
+
+
+def test_chunk_document_requires_number_or_roman_for_phan_muc_chuong_headings() -> None:
+    document = ParsedDocument(
+        pages=[
+            ParsedPage(
+                page_number=1,
+                text=(
+                    "Phần trăm trên tổng đơn hàng.\n"
+                    "Mục đích sử dụng sản phẩm.\n"
+                    "Chương trình khuyến mãi.\n"
+                    "Phần 1. Quy định chung\n"
+                    "Nội dung phần một.\n"
+                    "Mục 2. Thanh toán\n"
+                    "Nội dung mục hai.\n"
+                    "Chương IV. Điều khoản chung\n"
+                    "Nội dung chương bốn."
+                ),
+                needs_ocr=False,
+            )
+        ]
+    )
+
+    chunks = chunk_document(document)
+
+    sections = [chunk.section for chunk in chunks]
+    assert sections == [
+        None,
+        "Phần 1. Quy định chung",
+        "Mục 2. Thanh toán",
+        "Chương IV. Điều khoản chung",
+    ]
+    all_text = "\n".join(chunk.content for chunk in chunks)
+    assert "Phần trăm trên tổng đơn hàng." in all_text
+    assert "Mục đích sử dụng sản phẩm." in all_text
+    assert "Chương trình khuyến mãi." in all_text
 
 
 def test_chunk_document_marks_scanned_pages_needs_ocr(docs_dir: Path) -> None:

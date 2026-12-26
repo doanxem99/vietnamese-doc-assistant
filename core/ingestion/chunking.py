@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from core.ingestion.normalization import normalize_vietnamese_text
+from core.ingestion.normalization import normalize_text_nfc
 from core.ingestion.parsing import ParsedDocument
 
 MAX_CHUNK_CHARS = 1200
+_NUMBER_TOKEN = r"(?:\d+(?:\.\d+)*|[IVXLCDM]+)"
 _HEADING_RE = re.compile(
-    r"^(Điều\s+\d+[^\n]*|CHƯƠNG\s+[^\n]*|MỤC\s+[^\n]*|PHẦN\s+[^\n]*)$",
+    rf"^(?:Điều\s+\d+[^\n]*|(?:CHƯƠNG|MỤC|PHẦN)\s+{_NUMBER_TOKEN}(?:\b|[.):])[^\n]*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -77,7 +78,7 @@ def chunk_document(document: ParsedDocument) -> list[ChunkInput]:
                 )
             )
             continue
-        text = normalize_vietnamese_text(page.text).strip()
+        text = normalize_text_nfc(page.text).strip()
         if not text:
             chunks.append(
                 ChunkInput(

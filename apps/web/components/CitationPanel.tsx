@@ -86,7 +86,7 @@ export function CitationPanel({ citation, citationNumber, onClose }: Props) {
                       : "Không có số trang"
                   }${citation.section ? ` · ${citation.section}` : ""}`}
             </p>
-            <div className="mt-2 max-h-64 overflow-y-auto rounded-md bg-surface-muted p-2 text-xs leading-relaxed text-ink lg:max-h-[calc(100vh-16rem)]">
+            <div className="mt-2 max-h-64 overflow-y-auto rounded-md bg-surface-muted p-2 text-xs leading-relaxed whitespace-pre-wrap text-ink lg:max-h-[calc(100vh-16rem)]">
               {citation.text ?? "Không có nội dung trích dẫn."}
             </div>
           </div>

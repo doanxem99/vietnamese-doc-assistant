@@ -143,7 +143,8 @@ def test_worker_consumes_redis_job_and_ingests_contract_pdf(
     assert stored_file.error_message is None
 
     chunks = db_conn.execute(
-        "SELECT page_number, section, content, needs_ocr, embedding IS NOT NULL AS has_embedding "
+        "SELECT page_number, section, content, search_text, needs_ocr, "
+        "embedding IS NOT NULL AS has_embedding "
         "FROM chunks WHERE file_id = %s ORDER BY chunk_index",
         (record.id,),
     ).fetchall()
@@ -155,7 +156,19 @@ def test_worker_consumes_redis_job_and_ingests_contract_pdf(
     )
     assert all(chunk["needs_ocr"] is False for chunk in chunks)
     assert any(chunk["has_embedding"] for chunk in chunks)
+    assert any("05/01/2026" in chunk["content"] for chunk in chunks)
+    assert all("2026-01-05" not in chunk["content"] for chunk in chunks)
+    assert any(
+        "2026-01-05" in chunk["search_text"]
+        and "customer_contract_an_nhien.pdf" in chunk["search_text"]
+        for chunk in chunks
+    )
     assert embedder.calls
+    first_call = embedder.calls[0]
+    assert any(
+        text.startswith("customer_contract_an_nhien.pdf ") and "Điều 1." in text
+        for text in first_call
+    )
 
     logs = _json_log_records(caplog)
     started = next(record for record in logs if record["event"] == "ingestion_started")
@@ -468,12 +481,13 @@ def test_scanned_invoice_uses_ocr_engine_when_available(
 
     assert outcome.status == "ready"
     chunks = db_conn.execute(
-        "SELECT content, needs_ocr, embedding IS NOT NULL AS has_embedding "
+        "SELECT content, search_text, needs_ocr, embedding IS NOT NULL AS has_embedding "
         "FROM chunks WHERE file_id = %s",
         (record.id,),
     ).fetchall()
     assert len(chunks) == 1
-    assert "1234567" in chunks[0]["content"]
+    assert "1.234.567" in chunks[0]["content"]
+    assert "1234567" in chunks[0]["search_text"]
     assert chunks[0]["needs_ocr"] is False
     assert chunks[0]["has_embedding"] is True
 
