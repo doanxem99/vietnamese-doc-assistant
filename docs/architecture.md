@@ -13,7 +13,7 @@ Docker Compose runs:
 
 ## Data flow
 
-All API routes except `/health`, `/docs*`, `/openapi.json`, `/auth/signup`, `/auth/login`, `/auth/logout` require a valid `vda_session` cookie. Guard middleware rejects missing/invalid sessions and oversized `Content-Length` before the request body is read. Every workspace route resolves the workspace by `owner_user_id = current_user.id`; foreign workspaces return 404.
+All API routes except `/health`, `/docs*`, `/openapi.json`, `/auth/signup`, `/auth/login`, `/auth/logout` require a valid `vda_session` cookie. Guard middleware rejects missing session cookies and oversized `Content-Length` before the request body is read; route dependencies validate the session token. Every workspace route resolves the workspace by `owner_user_id = current_user.id`; foreign workspaces return 404.
 
 1. **Account**: `POST /auth/signup` is refused with 403 when `SIGNUP_ENABLED=false` (production default); operators create accounts with `python -m apps.api.accounts`. `POST /auth/signup` or `/auth/login` validates an email and hashes the password with stdlib `scrypt`; a random session token is returned as an `HttpOnly`, `SameSite=Lax` cookie while only its SHA-256 hash is stored in `sessions`. Logout deletes the session row and clears the cookie. Login/sign-up attempts are rate-limited per client IP in Redis; password reset via the operator CLI deletes all sessions for the user.
 2. **Upload**: authenticated `POST /workspaces/{id}/files` validates extension, 20 MB limit, and basic file signature; stores the file under a UUID path; inserts a `files` row; enqueues a Redis job.

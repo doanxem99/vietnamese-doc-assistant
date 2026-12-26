@@ -234,8 +234,6 @@ def _limit_page_texts(texts: list[str]) -> tuple[list[str], bool]:
             return limited, True
         limited.append(text)
         budget -= len(text)
-    if limited:
-        limited[-1] = f"{limited[-1]}{READ_PAGES_TRUNCATION_NOTE}"
     return limited, True
 
 

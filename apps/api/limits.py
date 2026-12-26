@@ -81,7 +81,7 @@ def client_ip(request: Request, trusted_proxy_ips: Sequence[str]) -> str:
     if peer not in trusted_proxy_ips:
         return peer
     forwarded = request.headers.get("x-forwarded-for", "")
-    for raw in forwarded.split(","):
+    for raw in reversed(forwarded.split(",")):
         candidate = raw.strip()
         if not candidate:
             continue
@@ -99,14 +99,8 @@ class RateLimiter:
         self._acquire_running_script = self._client.register_script(_ACQUIRE_RUNNING_SCRIPT)
         self._release_running_script = self._client.register_script(_RELEASE_RUNNING_SCRIPT)
 
-    def count(self, key: str) -> int:
-        raw = self._client.get(key)
-        if raw is None:
-            return 0
-        try:
-            return int(raw)
-        except (TypeError, ValueError):
-            return 0
+    def reset(self, key: str) -> None:
+        self._client.delete(key)
 
     def allow(self, key: str, *, limit: int, window_seconds: int) -> bool:
         if limit <= 0:

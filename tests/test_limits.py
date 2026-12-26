@@ -22,6 +22,7 @@ from apps.api.limits import (
     LOGIN_RATE_LIMIT_MESSAGE,
     MAX_RUNNING_QUESTIONS_PER_USER,
     MAX_RUNNING_QUESTIONS_TOTAL,
+    RUNNING_TOTAL_LIMIT_MESSAGE,
     RUNNING_USER_LIMIT_MESSAGE,
     SIGNUP_RATE_LIMIT_MESSAGE,
     RateLimiter,
@@ -187,7 +188,12 @@ def test_auth_rate_limits_are_per_proxy_client_ip_and_clear_messages(
     tmp_path: Path,
     redis_client: Any,
 ) -> None:
-    del db_conn, redis_client
+    del redis_client
+    create_account(
+        db_conn,
+        email="successful-login@example.com",
+        password="mat-khau-du-8",
+    )
     with TestClient(create_app(_settings(tmp_path))) as client:
         for _ in range(DEFAULT_LOGIN_RATE_LIMIT):
             response = client.post(
@@ -203,12 +209,37 @@ def test_auth_rate_limits_are_per_proxy_client_ip_and_clear_messages(
         )
         assert blocked.status_code == 429
         assert blocked.json()["detail"] == LOGIN_RATE_LIMIT_MESSAGE
+        spoofed = client.post(
+            "/auth/login",
+            json={"email": "nobody@example.com", "password": "wrong-password"},
+            headers={"X-Forwarded-For": "203.0.113.99, 198.51.100.10"},
+        )
+        assert spoofed.status_code == 429
         other_client = client.post(
             "/auth/login",
             json={"email": "nobody@example.com", "password": "wrong-password"},
             headers={"X-Forwarded-For": "198.51.100.11"},
         )
         assert other_client.status_code == 401
+        for _ in range(DEFAULT_LOGIN_RATE_LIMIT - 1):
+            failed = client.post(
+                "/auth/login",
+                json={"email": "successful-login@example.com", "password": "wrong-password"},
+                headers={"X-Forwarded-For": "198.51.100.12"},
+            )
+            assert failed.status_code == 401
+        success = client.post(
+            "/auth/login",
+            json={"email": "successful-login@example.com", "password": "mat-khau-du-8"},
+            headers={"X-Forwarded-For": "198.51.100.12"},
+        )
+        assert success.status_code == 200
+        after_success_failure = client.post(
+            "/auth/login",
+            json={"email": "successful-login@example.com", "password": "wrong-password"},
+            headers={"X-Forwarded-For": "198.51.100.12"},
+        )
+        assert after_success_failure.status_code == 401
 
         for index in range(DEFAULT_SIGNUP_RATE_LIMIT):
             response = client.post(
@@ -397,6 +428,34 @@ def test_question_endpoint_enforces_user_concurrency_and_daily_quota_messages(
         assert blocked.status_code == 429
         assert blocked.json()["detail"] == DAILY_QUESTION_LIMIT_MESSAGE
         assert quota_llm.calls == 2
+
+
+def test_question_endpoint_returns_429_for_global_running_limit_message(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+    redis_client: Any,
+) -> None:
+    del db_conn, redis_client
+    limiter = RateLimiter(TEST_REDIS_URL)
+    tokens: list[str] = []
+    try:
+        for index in range(MAX_RUNNING_QUESTIONS_TOTAL):
+            state, token = limiter.acquire_running(f"occupied-{index}")
+            assert state == "ok"
+            tokens.append(token)
+        with TestClient(create_app(_settings(tmp_path), llm=ScriptedLLM([]))) as client:
+            signup_user(client, email="limits-global@example.com")
+            workspace_id = client.post("/workspaces", json={"name": "Global"}).json()["id"]
+            blocked = client.post(
+                f"/workspaces/{workspace_id}/questions",
+                json={"question": "Câu hỏi khi hệ thống đầy?"},
+            )
+            assert blocked.status_code == 429
+            assert blocked.json()["detail"] == RUNNING_TOTAL_LIMIT_MESSAGE
+    finally:
+        for index, token in enumerate(tokens):
+            limiter.release_running(f"occupied-{index}", token)
+        limiter.close()
 
 
 def test_question_length_limit(

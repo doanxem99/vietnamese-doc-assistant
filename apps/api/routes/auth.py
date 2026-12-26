@@ -154,7 +154,11 @@ def login_endpoint(
 ) -> User:
     ip = client_ip(request, settings.trusted_proxy_ips)
     login_key = f"vda:rate:login:{ip}"
-    if limiter.count(login_key) >= settings.login_rate_limit:
+    if not limiter.allow(
+        login_key,
+        limit=settings.login_rate_limit,
+        window_seconds=settings.login_rate_window_seconds,
+    ):
         raise HTTPException(
             status_code=429,
             detail=LOGIN_RATE_LIMIT_MESSAGE,
@@ -165,12 +169,8 @@ def login_endpoint(
     stored_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
     password_ok = verify_password(payload.password, stored_hash)
     if user is None or not password_ok:
-        limiter.allow(
-            login_key,
-            limit=settings.login_rate_limit,
-            window_seconds=settings.login_rate_window_seconds,
-        )
         raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS)
+    limiter.reset(login_key)
     _start_session(db, user=user, settings=settings, response=response)
     return _public_user(user)
 

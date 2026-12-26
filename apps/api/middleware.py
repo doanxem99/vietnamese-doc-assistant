@@ -1,19 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
-
-import psycopg
-from psycopg.rows import dict_row
-from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from apps.api.config import Settings
-from core.auth import AUTH_REQUIRED_MESSAGE, SESSION_COOKIE_NAME, hash_session_token
-from core.models import UserRecord
-from core.repository import get_user_by_session_hash
+from core.auth import AUTH_REQUIRED_MESSAGE, SESSION_COOKIE_NAME
 
 REQUEST_TOO_LARGE_MESSAGE = "Kích thước yêu cầu vượt quá giới hạn 25 MB"
 _PUBLIC_PATHS = {
@@ -30,11 +23,6 @@ _PUBLIC_PATHS = {
 
 def _is_public_path(path: str) -> bool:
     return path in _PUBLIC_PATHS or path.startswith("/docs/")
-
-
-def _load_session_user(settings: Settings, token: str) -> UserRecord | None:
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-        return get_user_by_session_hash(conn, hash_session_token(token))
 
 
 async def _reject(
@@ -73,18 +61,6 @@ class RequestGuardMiddleware:
                         detail=AUTH_REQUIRED_MESSAGE,
                     )
                     return
-                user = await run_in_threadpool(_load_session_user, self.settings, token)
-                if user is None:
-                    await _reject(
-                        scope,
-                        receive,
-                        send,
-                        status_code=401,
-                        detail=AUTH_REQUIRED_MESSAGE,
-                    )
-                    return
-                state: dict[str, Any] = scope.setdefault("state", {})
-                state["current_user"] = user
             content_length = headers.get("content-length")
             if content_length is not None:
                 try:

@@ -743,11 +743,7 @@ def ask_question_endpoint(
 ) -> StreamingResponse:
     settings: Settings = request.app.state.settings
     limiter = get_rate_limiter(request)
-    cached_user: Any = getattr(request.state, "current_user", None)
-    if isinstance(cached_user, UserRecord):
-        user = cached_user
-    else:
-        user = _short_auth_user(settings, request)
+    user = _short_auth_user(settings, request)
 
     with psycopg.connect(settings.database_url, row_factory=dict_row) as setup_conn:
         if get_workspace_for_user(setup_conn, workspace_id, user.id) is None:
