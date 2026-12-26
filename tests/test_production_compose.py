@@ -4,6 +4,10 @@ import os
 import subprocess
 from pathlib import Path
 
+from apps.api.routes.admin import router as admin_router
+from apps.api.routes.auth import router as auth_router
+from apps.api.routes.workspaces import router as workspaces_router
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -53,6 +57,39 @@ def test_dev_compose_wires_docker_sandbox_and_shared_data_dir() -> None:
     assert "DATA_DIR=/srv/vda/data" in env_example
     worker_block = compose.split("\n  worker:", 1)[1].split("\n  web:", 1)[0]
     assert "docker.sock" not in worker_block
+
+
+def test_caddy_api_matcher_covers_every_api_route() -> None:
+    caddy = (ROOT / "infra" / "Caddyfile").read_text(encoding="utf-8")
+    matcher_line = next(
+        line.strip() for line in caddy.splitlines() if line.strip().startswith("@api path ")
+    )
+    tokens = matcher_line.split()[2:]
+
+    def matches(path: str) -> bool:
+        return any(
+            path.startswith(token[:-1]) if token.endswith("*") else path == token
+            for token in tokens
+        )
+
+    api_paths = [
+        "/auth/account",
+        "/auth/login",
+        "/auth/logout",
+        "/auth/me",
+        "/auth/signup",
+        "/admin/evaluation-runs",
+        "/health",
+    ]
+    for route in (auth_router.routes, admin_router.routes, workspaces_router.routes):
+        for item in route:
+            path = getattr(item, "path", None)
+            if isinstance(path, str):
+                api_paths.append(path)
+
+    missing = [path for path in api_paths if not matches(path)]
+    assert missing == []
+    assert not matches("/workspaces-not-api")
 
 
 def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -> None:

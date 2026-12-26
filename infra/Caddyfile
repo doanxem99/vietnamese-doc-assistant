@@ -1,7 +1,7 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	@api path /auth/* /workspaces/* /admin/* /health /docs /docs/* /openapi.json
+	@api path /auth/* /workspaces /workspaces/* /admin/* /health /docs /docs/* /openapi.json
 	handle @api {
 		reverse_proxy api:8000
 	}
