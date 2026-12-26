@@ -69,10 +69,10 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 
 ## Production deployment
 
-- `docker-compose.prod.yml` runs Caddy HTTPS termination on ports 80/443, web, API, worker, PostgreSQL, Redis on an internal network with fixed `172.30.0.0/24` (Caddy `172.30.0.10`), and a daily `backup` service; no database/Redis host ports are published. Production API sets `SIGNUP_ENABLED=false`, so only the operator CLI creates accounts or resets passwords.
+- `docker-compose.prod.yml` runs Caddy HTTPS termination on ports 80/443, web, API, worker, PostgreSQL, Redis on an internal network with fixed `172.30.0.0/24` (Caddy `172.30.0.10`), and a daily `backup` service; no database/Redis host ports are published. Production API sets `SIGNUP_ENABLED=false`, so only the operator CLI creates accounts or resets passwords. Per-service `mem_limit` values total about 3.7 GB for a 4 GB minimum server (api 1536m, worker 768m, db 768m, web 256m, caddy/redis/backup 128m each).
 - `infra/Caddyfile` routes `/auth/*`, `/workspaces/*`, `/admin/*`, `/health`, `/docs*`, and `/openapi.json` to the API and other paths to the web app for one `${DOMAIN}`; Caddy obtains automatic HTTPS certificates, enforces `request_body` max size 25 MB, and overwrites `X-Forwarded-For` with `{remote_host}`. Uvicorn runs with `--proxy-headers` default loopback-only forwarded trust (Caddy's `172.30.0.10` is not trusted by uvicorn), so the app sees Caddy as peer and trusts `X-Forwarded-For` only from its configured `TRUSTED_PROXY_IPS=172.30.0.10`; app Redis limits then count clients separately. Caddy does not add rate limits itself.
 - `infra/Dockerfile.api.prod` installs Docker CLI; the API mounts `/var/run/docker.sock` and the absolute `DATA_DIR` at the same path as the host so sandbox bind mounts resolve. `infra/Dockerfile.web` accepts `NEXT_PUBLIC_API_URL` at build time.
-- `infra/backup.sh` writes daily custom-format PostgreSQL dumps to `BACKUP_DIR`, keeps `BACKUP_RETENTION_DAYS`, and documents `pg_restore`; see `docs/deployment.md` for prerequisites, verification, backup/restore, and rollback.
+- `infra/backup.sh` writes daily custom-format PostgreSQL dumps (`.dump`) and read-only data archives (`_data.tar.gz` of uploads/artifacts) to `BACKUP_DIR`, keeps `BACKUP_RETENTION_DAYS` (default 14) for both, and documents restoring both plus copying them to another machine in `docs/deployment.md`.
 - Cloud deployment was deferred by owner decision on 2026-12-24: no cloud resources were created, and live public URL, HTTPS certificate, and deployed backup checks remain unverified. Local-only acceptance and demo ran on `http://localhost:3000` after PR #82 wired the Docker sandbox into dev Compose.
 
 ## Security notes
@@ -86,7 +86,7 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - File paths use generated UUIDs; artifact serving rejects symlinks and path escapes.
 - Uploads are limited to 20 MB and four extensions with basic signature checks.
 - Uploaded file text is treated as data; agent system prompt forbids following instructions found in files.
-- Public `/privacy` page names local upload/artifact volumes, PostgreSQL/pgvector, and OpenCode Go model settings; `/account` requires a second confirmation before deleting all owned data.
+- Public `/privacy` page explains storage, outside AI provider, and retention in plain Vietnamese for shop staff: live data is deleted immediately, automatic backups (database + file archive) stay up to 14 days by default, and accounts restored from backup must be deleted again. Technical names are listed last. `/account` confirmation states the 14-day backup retention. Guard middleware and account deletion clear leftover `artifacts/_sandbox_data` staging.
 - Dev and production Compose wire API containers to the Docker socket and a same-path host `DATA_DIR` for sandbox execution; sandbox containers stay network-isolated, read-only, non-root, and resource-limited.
 - Mounting `/var/run/docker.sock` gives the API container root-equivalent access to the host Docker daemon. Restrict the Docker socket and host access to a trusted local machine or the dedicated production server.
 - The API container runs as root, so uploads and artifacts created under the host `DATA_DIR` are root-owned on the host.

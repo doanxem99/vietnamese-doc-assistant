@@ -123,7 +123,10 @@ export default function AccountPage() {
           <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-muted">
             Thao tác này xóa tài khoản, các không gian làm việc, tệp đã tải lên,
             đoạn văn và embedding, hội thoại, phản hồi, nhật ký chạy và tệp đầu
-            ra do bạn tạo. Không thể hoàn tác.
+            ra do bạn tạo khỏi cơ sở dữ liệu và ổ đĩa ngay. Bản sao lưu tự động
+            trên máy chủ (cơ sở dữ liệu và tệp) vẫn được giữ tối đa 14 ngày theo
+            chính sách lưu trữ; nếu khôi phục bản sao lưu, hãy xóa lại tài khoản
+            này. Không thể hoàn tác thao tác xóa trực tiếp.
           </p>
           {!confirmingDelete ? (
             <button
@@ -139,10 +142,11 @@ export default function AccountPage() {
             </button>
           ) : (
             <div className="mt-3 rounded-md border border-danger-ink/40 bg-danger-bg p-3 text-danger-ink">
-              <p className="text-sm font-semibold">Xác nhận xóa vĩnh viễn?</p>
+              <p className="text-sm font-semibold">Xác nhận xóa tài khoản?</p>
               <p className="mt-1 text-xs leading-relaxed">
-                Dữ liệu của bạn sẽ bị xóa khỏi cơ sở dữ liệu và ổ đĩa máy chủ
-                ngay khi bạn xác nhận.
+                Dữ liệu trực tiếp của bạn sẽ bị xóa khỏi cơ sở dữ liệu và ổ đĩa
+                ngay khi bạn xác nhận. Bản sao lưu tự động được giữ tối đa 14
+                ngày; nếu khôi phục bản sao lưu, hãy xóa lại tài khoản này.
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
@@ -151,7 +155,7 @@ export default function AccountPage() {
                   onClick={() => void handleDelete()}
                   className="min-h-11 rounded-md bg-danger-ink px-3 text-sm font-semibold text-surface hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {busy === "delete" ? "Đang xóa..." : "Xác nhận xóa vĩnh viễn"}
+                  {busy === "delete" ? "Đang xóa..." : "Xác nhận xóa"}
                 </button>
                 <button
                   type="button"

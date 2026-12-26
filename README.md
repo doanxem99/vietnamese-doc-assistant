@@ -118,7 +118,7 @@ npm run build
 
 ## Privacy and legal note
 
-The public privacy page at `/privacy` names where files, embeddings, conversations, and artifacts are stored and which OpenCode Go models receive content. Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
+The public privacy page at `/privacy` explains in plain Vietnamese what is stored, that content goes to the outside AI provider OpenCode Go, and that deleted data leaves live storage immediately while automatic backups stay up to 14 days by default (accounts restored from backup must be deleted again). Technical names appear at the end. Personal data in customer files may fall under Vietnam's personal data protection rules. Check current legal requirements before opening the app to real businesses. The repository contains only synthetic data.
 
 Known auth limitations: email verification and self-service password reset by email are not included. Production Compose closes sign-up (`SIGNUP_ENABLED=false`); operators create accounts and reset passwords with `python -m apps.api.accounts`. Caddy only terminates HTTPS, routes requests, and caps request bodies at 25 MB; rate limits and concurrency limits run in the app with Redis counters (login/sign-up per client IP, 30 questions per user per day, 2 running questions per user and 20 total), and questions are capped at 4,000 characters.
 

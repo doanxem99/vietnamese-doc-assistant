@@ -30,6 +30,17 @@ class SandboxUnavailableError(RuntimeError):
 SANDBOX_UNAVAILABLE_ANSWER = "Chức năng tính toán đang gặp sự cố"
 
 
+def clear_sandbox_staging(artifact_root: Path) -> None:
+    root = artifact_root.resolve()
+    target = (root / "_sandbox_data").resolve()
+    if target == root or root not in target.parents:
+        raise ValueError("Invalid sandbox staging path")
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+    elif target.exists():
+        shutil.rmtree(target)
+
+
 class SandboxArtifact(BaseModel):
     model_config = ConfigDict(frozen=True)
 
