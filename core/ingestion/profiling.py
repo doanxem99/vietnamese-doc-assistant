@@ -529,6 +529,18 @@ def _read_excel_sheet(workbook: pd.ExcelFile, sheet_name: str) -> pd.DataFrame:
     return data
 
 
+def read_spreadsheet_sheets(path: Path, file_type: str) -> list[tuple[str, pd.DataFrame]]:
+    if file_type == "xlsx":
+        with pd.ExcelFile(path) as workbook:
+            return [
+                (str(sheet_name), _read_excel_sheet(workbook, str(sheet_name)))
+                for sheet_name in workbook.sheet_names
+            ]
+    if file_type == "csv":
+        return [("CSV", _read_csv(path))]
+    raise ValueError(f"Unsupported spreadsheet file type: {file_type}")
+
+
 def profile_spreadsheet(
     path: Path,
     file_type: str,
@@ -590,4 +602,5 @@ __all__ = [
     "parse_vietnamese_date",
     "profile_spreadsheet",
     "profile_summary_chunks",
+    "read_spreadsheet_sheets",
 ]

@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 import pymupdf
 from docx import Document
+from openpyxl import load_workbook
 from PIL import Image
 
 from core.export import (
@@ -50,7 +51,7 @@ def _messages() -> list[ExportMessage]:
 
 def test_render_docx_contains_answers_citations_and_chart() -> None:
     data = render_conversation_docx(
-        "Hợp đồng An Nhiên",
+        "Hợp đồng An Nhiên\x07",
         datetime(2026, 12, 23, tzinfo=UTC),
         _messages(),
     )
@@ -58,6 +59,9 @@ def test_render_docx_contains_answers_citations_and_chart() -> None:
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
 
     assert "Hợp đồng An Nhiên" in text
+    assert "\x07" not in text
+    assert "Xuất ngày 23/12/2026 07:00" in text
+    assert "UTC+7" in text
     assert "Thời hạn thanh toán là bao nhiêu ngày?" in text
     assert "Thời hạn thanh toán là 30 ngày" in text
     assert "[1] hop_dong.pdf" in text
@@ -106,6 +110,67 @@ def test_render_table_xlsx_converts_csv(tmp_path: Path) -> None:
     assert list(frame.columns) == ["Ngày", "Số tiền"]
     assert [str(value) for value in frame["Ngày"].tolist()] == ["2026-01-01", "2026-01-02"]
     assert [str(value) for value in frame["Số tiền"].tolist()] == ["1000", "2000"]
+
+
+def test_exports_strip_control_characters_and_keep_vietnam_time() -> None:
+    messages = [
+        ExportMessage(
+            role="assistant",
+            content="Doanh thu\x00 là 30 ngày\x0b.",
+            citations=[
+                {
+                    "file_name": "hop\x01dong.pdf",
+                    "page_number": 3,
+                    "section": "Điều\x02 2",
+                    "text": "Nội dung\x03 trích dẫn.",
+                }
+            ],
+        )
+    ]
+    docx_data = render_conversation_docx(
+        "Hợp đồng",
+        datetime(2026, 12, 23, 23, 30, tzinfo=UTC),
+        messages,
+    )
+    document = Document(BytesIO(docx_data))
+    docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    assert "Doanh thu là 30 ngày." in docx_text
+    assert "hopdong.pdf" in docx_text
+    assert "Điều 2" in docx_text
+    assert "Nội dung trích dẫn." in docx_text
+    assert "Xuất ngày 24/12/2026 06:30" in docx_text
+
+    pdf_data = render_conversation_pdf(
+        "Hợp đồng",
+        datetime(2026, 12, 23, 23, 30, tzinfo=UTC),
+        messages,
+    )
+    pdf: Any = pymupdf.open(stream=pdf_data, filetype="pdf")
+    try:
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+        assert "Xuất ngày 24/12/2026 06:30" in pdf_text
+        assert "Doanh thu là 30 ngày." in pdf_text
+        assert "Nội dung trích dẫn." in pdf_text
+    finally:
+        pdf.close()
+
+
+def test_render_table_xlsx_converts_numbers_and_preserves_text(tmp_path: Path) -> None:
+    csv_path = tmp_path / "mixed.csv"
+    csv_path.write_text(
+        'Mã,Số tiền,Ghi chú,Công thức\n001,"1.200.000",NA,=1+1\n002,12.5,ghi chú,=SUM(A1:A2)\n',
+        encoding="utf-8",
+    )
+
+    data = render_table_xlsx(csv_path, "csv", "mixed")
+    workbook = load_workbook(BytesIO(data), data_only=False)
+    sheet = workbook["mixed"]
+    assert sheet["A2"].value == "001"
+    assert sheet["B2"].value == 1200000
+    assert sheet["B3"].value == 12.5
+    assert sheet["C2"].value == "NA"
+    assert sheet["D2"].value == "=1+1"
+    assert sheet["D2"].data_type == "s"
 
 
 def test_render_table_xlsx_preserves_multi_sheet_workbook(tmp_path: Path) -> None:

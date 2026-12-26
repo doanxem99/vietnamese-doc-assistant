@@ -83,7 +83,7 @@ def _seed_conversation(
                 "files": [
                     {
                         "name": "chart.png",
-                        "path": "chart.png",
+                        "path": f"{run_id}/chart.png",
                         "media_type": "image/png",
                         "size_bytes": len(chart),
                     }
@@ -207,6 +207,37 @@ def test_conversation_export_returns_docx_and_pdf_with_citations_and_chart(
         assert sum(len(page.get_images(full=True)) for page in pdf) >= 1
     finally:
         pdf.close()
+
+
+def test_artifact_download_uses_encoded_name_and_attachment_headers(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    from urllib.parse import quote
+
+    settings = _settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        signup_user(client, email="artifact-download@example.com")
+        workspace = client.post("/workspaces", json={"name": "Artifact workspace"}).json()
+        workspace_id = UUID(workspace["id"])
+        run_id = uuid4()
+        artifact_dir = settings.artifact_root / str(workspace_id) / str(run_id)
+        artifact_dir.mkdir(parents=True)
+        name = "báo cáo.txt"
+        (artifact_dir / name).write_bytes(b"report")
+        image_name = "chart one.png"
+        (artifact_dir / image_name).write_bytes(_png())
+
+        text_url = f"/workspaces/{workspace_id}/artifacts/{run_id}/{quote(name, safe='')}"
+        text_response = client.get(text_url)
+        assert text_response.status_code == 200
+        assert text_response.content == b"report"
+        assert "attachment" in text_response.headers["content-disposition"]
+
+        image_url = f"/workspaces/{workspace_id}/artifacts/{run_id}/{quote(image_name, safe='')}"
+        image_response = client.get(image_url)
+        assert image_response.status_code == 200
+        assert "attachment" not in image_response.headers.get("content-disposition", "")
 
 
 def test_table_export_returns_xlsx_data_and_rejects_unsupported(

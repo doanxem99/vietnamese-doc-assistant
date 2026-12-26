@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import psycopg
@@ -155,7 +157,7 @@ def _export_messages(
                 if not isinstance(media_type, str) or not media_type.startswith("image/"):
                     continue
                 name = file_info.get("name") or file_info.get("path") or "chart.png"
-                relative_path = file_info.get("path") or file_info.get("name")
+                relative_path = file_info.get("name") or file_info.get("path")
                 if not isinstance(name, str) or not isinstance(relative_path, str):
                     continue
                 content = _read_export_artifact(
@@ -270,7 +272,8 @@ def _artifact_payloads(
                             "media_type": str(item.get("media_type", "application/octet-stream")),
                             "size_bytes": int(item.get("size_bytes", 0)),
                             "url": (
-                                f"/workspaces/{workspace_id}/artifacts/{artifact_run_id}/{name}"
+                                f"/workspaces/{workspace_id}/artifacts/{artifact_run_id}/"
+                                f"{quote(name, safe='/')}"
                             ),
                         }
                     )
@@ -432,10 +435,40 @@ def export_table_endpoint(
     if not path.is_file():
         raise HTTPException(status_code=404, detail=FILE_NOT_FOUND)
     try:
+        export_path = path
+        export_sheets: list[tuple[str, Path]] | None = None
+        profile = record.profile if isinstance(record.profile, dict) else None
+        raw_sheets = profile.get("sheets") if profile is not None else None
+        if isinstance(raw_sheets, list) and raw_sheets:
+            clean_sheets: list[tuple[str, Path]] = []
+            for index, sheet in enumerate(raw_sheets):
+                if not isinstance(sheet, dict):
+                    clean_sheets = []
+                    break
+                clean_csv_path = sheet.get("clean_csv_path")
+                if not isinstance(clean_csv_path, str) or not clean_csv_path:
+                    clean_sheets = []
+                    break
+                try:
+                    clean_sheets.append(
+                        (
+                            str(sheet.get("name", f"Sheet{index + 1}")),
+                            FileStorage(settings.upload_dir).resolve(clean_csv_path),
+                        )
+                    )
+                except ValueError:
+                    clean_sheets = []
+                    break
+            if clean_sheets and all(sheet_path.is_file() for _, sheet_path in clean_sheets):
+                if record.file_type == "csv":
+                    export_path = clean_sheets[0][1]
+                else:
+                    export_sheets = clean_sheets
         content = render_table_xlsx(
-            path,
+            export_path,
             record.file_type,
             Path(record.original_name).stem or "Du_lieu",
+            sheets=export_sheets,
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=EXPORT_FAILED_ERROR) from exc
@@ -781,4 +814,7 @@ def get_artifact_endpoint(
     target = raw_target.resolve()
     if base not in target.parents or not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp đầu ra")
-    return FileResponse(target)
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    if media_type.startswith("image/"):
+        return FileResponse(target, media_type=media_type)
+    return FileResponse(target, media_type=media_type, filename=target.name)
