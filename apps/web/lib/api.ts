@@ -102,6 +102,7 @@ export type FileRecord = {
   status: FileStatus;
   error_message: string | null;
   detected_problems: string[];
+  cleaning_preview: Record<string, string[]>;
   clean_applied: boolean;
   created_at: string;
   updated_at: string;

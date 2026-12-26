@@ -8,6 +8,7 @@ from uuid import UUID
 
 import psycopg
 
+from core.ingestion.table_paths import table_mount_path
 from core.repository import list_files as list_file_records
 from core.retrieval.tools import list_files as list_file_info
 
@@ -61,7 +62,7 @@ Quy tắc:
 Quy trình (tối đa 12 lượt gọi công cụ):
 - Tra cứu: gọi search_documents một hoặc hai lần rồi final_answer. Sau 2 lần
   không có thông tin, từ chối ngay.
-- Tính toán: gọi run_python một lần đọc dữ liệu (dùng /data/clean/ nếu có), tính,
+- Tính toán: gọi run_python một lần đọc dữ liệu (theo đường dẫn in sẵn), tính,
   chỉ in số cuối cùng, rồi final_answer. Định dạng số kiểu Việt Nam.
 - Kết hợp: gọi search_documents tìm điều khoản, run_python một lần để tính,
   rồi final_answer.
@@ -80,9 +81,51 @@ def _format_sample_rows(sample_rows: Any) -> str:
     rows = [row for row in sample_rows[:2] if isinstance(row, dict)]
     if not rows:
         return "không có"
+    trimmed = [
+        {str(key): value[:80] if isinstance(value, str) else value for key, value in row.items()}
+        for row in rows
+    ]
     return " | ".join(
-        json.dumps(row, ensure_ascii=False, default=str, sort_keys=True) for row in rows
+        json.dumps(row, ensure_ascii=False, default=str, sort_keys=True) for row in trimmed
     )
+
+
+def _csv_read_call(
+    run_path: str,
+    text_columns: list[str],
+) -> str:
+    dtype_arg = ""
+    if text_columns:
+        dtype_arg = ", dtype={" + ", ".join(f"{column!r}: str" for column in text_columns) + "}"
+    return f"pd.read_csv({run_path!r}{dtype_arg})"
+
+
+def _text_columns(
+    columns: list[str],
+    types: dict[str, str],
+    cleaned_types: dict[str, str],
+    clean_csv_path: Any,
+    cleaning_preview: Any,
+) -> list[str]:
+    effective_types = (
+        cleaned_types
+        if isinstance(clean_csv_path, str) and clean_csv_path and cleaned_types
+        else types
+    )
+    columns_needing_text = [
+        column
+        for column in columns
+        if "object" in effective_types.get(column, "").lower()
+        or "string" in effective_types.get(column, "").lower()
+        or effective_types.get(column, "").lower() == "str"
+    ]
+    if not (isinstance(clean_csv_path, str) and clean_csv_path) and isinstance(
+        cleaning_preview, dict
+    ):
+        for column in cleaning_preview:
+            if column not in columns_needing_text and column in columns:
+                columns_needing_text.append(column)
+    return columns_needing_text
 
 
 def _format_sheet_line(
@@ -100,6 +143,12 @@ def _format_sheet_line(
         if isinstance(raw_types, dict)
         else {}
     )
+    raw_cleaned_types = sheet.get("cleaned_dtypes", {})
+    cleaned_types = (
+        {str(column): str(dtype) for column, dtype in raw_cleaned_types.items()}
+        if isinstance(raw_cleaned_types, dict)
+        else {}
+    )
     column_parts = [f"{column} ({types.get(column, 'không rõ')})" for column in columns]
     problems_raw = sheet.get("detected_problems", [])
     problems = (
@@ -108,16 +157,26 @@ def _format_sheet_line(
         else "không có"
     )
     clean_path = sheet.get("clean_csv_path")
-    run_path = (
-        _clean_data_path(file_name, name)
-        if isinstance(clean_path, str) and clean_path
-        else f"/data/{file_name}"
-    )
+    table_path = sheet.get("table_csv_path")
+    if isinstance(table_path, str) and table_path:
+        run_path = table_mount_path(file_name, name)
+    elif isinstance(clean_path, str) and clean_path:
+        run_path = _clean_data_path(file_name, name)
+    else:
+        run_path = f"/data/{file_name}"
     row_count = sheet.get("row_count", 0)
+    text_columns = _text_columns(
+        columns,
+        types,
+        cleaned_types,
+        clean_path,
+        sheet.get("cleaning_preview"),
+    )
+    read_call = _csv_read_call(run_path, text_columns)
     return (
         f"  - Sheet '{name}': {row_count} dòng; run_python: {run_path}; "
-        f"cột: {', '.join(column_parts) or 'không có'}; lỗi: {problems}; "
-        f"mẫu: {_format_sample_rows(sheet.get('sample_rows'))}"
+        f"đọc bằng: {read_call}; cột: {', '.join(column_parts) or 'không có'}; "
+        f"lỗi: {problems}; mẫu: {_format_sample_rows(sheet.get('sample_rows'))}"
     )
 
 
@@ -133,12 +192,14 @@ def build_workspace_summary(
         summary: str | None = None
     else:
         records = {record.id: record for record in list_file_records(conn, workspace_id)}
-        lines = ["Thông tin không gian làm việc hiện có:"]
+        blocks: list[tuple[str, list[str]]] = []
         for info in infos:
+            block: list[str] = []
             if info.file_type in {"pdf", "docx"}:
-                lines.append(f"- {info.name} ({info.file_type}, {info.page_count or 0} trang)")
+                block.append(f"- {info.name} ({info.file_type}, {info.page_count or 0} trang)")
+                blocks.append((info.name, block))
                 continue
-            lines.append(f"- {info.name} ({info.file_type})")
+            block.append(f"- {info.name} ({info.file_type})")
             record = records.get(info.file_id)
             profile = record.profile if record is not None else None
             raw_sheets = profile.get("sheets") if isinstance(profile, dict) else None
@@ -150,7 +211,7 @@ def build_workspace_summary(
                         if sheet_info.name == str(sheet.get("name", "")):
                             fallback_columns = sheet_info.columns
                             break
-                    lines.append(
+                    block.append(
                         _format_sheet_line(
                             file_name=info.name,
                             sheet=sheet,
@@ -159,13 +220,29 @@ def build_workspace_summary(
                     )
             else:
                 for sheet_info in info.sheets:
-                    lines.append(
+                    block.append(
                         _format_sheet_line(
                             file_name=info.name,
                             sheet={"name": sheet_info.name, "columns": sheet_info.columns},
                             fallback_columns=sheet_info.columns,
                         )
                     )
+            blocks.append((info.name, block))
+
+        lines = ["Thông tin không gian làm việc hiện có:"]
+        remaining: list[str] = []
+        for file_name, block in blocks:
+            candidate = "\n".join([*lines, *block])
+            if len(candidate) <= 10000:
+                lines.extend(block)
+            else:
+                remaining.append(file_name)
+        if remaining:
+            prefix = "- Còn lại: "
+            used = len("\n".join(lines)) + 1 + len(prefix)
+            available = 10000 - used
+            if available > 0:
+                lines.append(prefix + ", ".join(remaining)[:available])
         summary = "\n".join(lines)
     if len(_WORKSPACE_SUMMARY_CACHE) >= _WORKSPACE_SUMMARY_CACHE_MAX:
         _WORKSPACE_SUMMARY_CACHE.pop(next(iter(_WORKSPACE_SUMMARY_CACHE)))

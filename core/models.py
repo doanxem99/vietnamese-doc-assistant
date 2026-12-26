@@ -67,6 +67,32 @@ class FileRecord(BaseModel):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
+    def cleaning_preview(self) -> dict[str, list[str]]:
+        if not isinstance(self.profile, dict):
+            return {}
+        raw_sheets = self.profile.get("sheets")
+        if not isinstance(raw_sheets, list):
+            return {}
+        preview: dict[str, list[str]] = {}
+        for raw_sheet in raw_sheets:
+            if not isinstance(raw_sheet, dict):
+                continue
+            sheet_preview = raw_sheet.get("cleaning_preview")
+            if not isinstance(sheet_preview, dict):
+                continue
+            for raw_column, raw_examples in sheet_preview.items():
+                if not isinstance(raw_examples, list):
+                    continue
+                column = str(raw_column)
+                examples = preview.setdefault(column, [])
+                for raw_example in raw_examples:
+                    example = str(raw_example)
+                    if example not in examples and len(examples) < 3:
+                        examples.append(example)
+        return preview
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
     def clean_applied(self) -> bool:
         if not isinstance(self.profile, dict):
             return False

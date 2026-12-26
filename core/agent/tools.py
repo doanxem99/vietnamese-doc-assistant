@@ -8,6 +8,7 @@ from uuid import UUID
 import psycopg
 from pydantic import BaseModel, ConfigDict
 
+from core.ingestion.table_paths import table_mount_name
 from core.llm import Embedder, ToolDefinition
 from core.retrieval.hybrid import RetrievedChunk
 from core.retrieval.tools import ToolError
@@ -226,12 +227,19 @@ class WorkspaceToolkit:
                     for raw_sheet in raw_sheets:
                         if not isinstance(raw_sheet, dict):
                             continue
-                        clean_path = raw_sheet.get("clean_csv_path")
-                        if not isinstance(clean_path, str) or not clean_path:
-                            continue
                         sheet_name = str(raw_sheet.get("name", ""))
-                        clean_name = f"clean/{Path(original_name).stem}_{sheet_name}.csv"
-                        data_files[clean_name] = clean_path
+                        clean_path = raw_sheet.get("clean_csv_path")
+                        table_path = raw_sheet.get("table_csv_path")
+                        if isinstance(clean_path, str) and clean_path:
+                            clean_name = f"clean/{Path(original_name).stem}_{sheet_name}.csv"
+                            data_files[clean_name] = clean_path
+                        if isinstance(table_path, str) and table_path:
+                            source = (
+                                clean_path
+                                if isinstance(clean_path, str) and clean_path
+                                else table_path
+                            )
+                            data_files[table_mount_name(original_name, sheet_name)] = str(source)
                 result = self._sandbox_runner.run_python(
                     self._workspace_id,
                     code,

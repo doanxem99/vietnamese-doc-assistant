@@ -32,6 +32,58 @@ def test_system_prompt_is_compact_and_keeps_required_rules() -> None:
         assert required in SYSTEM_PROMPT
 
 
+def test_workspace_summary_uses_tables_path_read_call_and_truncates_samples(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    clear_workspace_summary_cache()
+    workspace = create_workspace(db_conn, "Tables summary")
+    record = create_file(
+        db_conn,
+        workspace_id=workspace.id,
+        original_name="chi_phi.csv",
+        file_type="csv",
+        size_bytes=100,
+        storage_path="uploads/chi_phi.csv",
+    )
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=record.id,
+        profile={
+            "sheets": [
+                {
+                    "name": "CSV",
+                    "columns": ["Ngày", "Số tiền"],
+                    "dtypes": {"Ngày": "str", "Số tiền": "object"},
+                    "row_count": 1,
+                    "sample_rows": [{"Ngày": "x" * 200, "Số tiền": "1.000"}],
+                    "detected_problems": [],
+                    "table_csv_path": "uploads/tables/chi_phi_CSV.csv",
+                    "clean_csv_path": None,
+                }
+            ]
+        },
+    )
+    set_file_status(
+        db_conn,
+        workspace_id=workspace.id,
+        file_id=record.id,
+        status="ready",
+    )
+    db_conn.commit()
+
+    summary = build_workspace_summary(db_conn, workspace.id)
+
+    assert summary is not None
+    assert "/data/tables/chi_phi_CSV.csv" in summary
+    assert (
+        "pd.read_csv('/data/tables/chi_phi_CSV.csv', dtype={'Ngày': str, 'Số tiền': str})"
+        in summary
+    )
+    assert "x" * 80 in summary
+    assert "x" * 81 not in summary
+
+
 def test_workspace_summary_cache_hits_isolates_and_invalidates(
     db_conn: psycopg.Connection[dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
