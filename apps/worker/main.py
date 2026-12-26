@@ -59,6 +59,7 @@ class Worker:
         embedder: Embedder | None = None,
         isolate_jobs: bool = False,
         job_timeout_seconds: float = DEFAULT_JOB_TIMEOUT_SECONDS,
+        child_target: Any = None,
     ) -> None:
         self._settings = settings
         self._queue: JobQueue = queue or RedisJobQueue(settings.redis_url)
@@ -67,6 +68,7 @@ class Worker:
         self._ocr_engine = create_default_ocr_engine()
         self._isolate_jobs = isolate_jobs
         self._job_timeout_seconds = job_timeout_seconds
+        self._child_target = child_target or _child_ingest_job
 
     def process_next_job(self, timeout: int = 1) -> IngestionOutcome | None:
         job = self._queue.dequeue(timeout=timeout)
@@ -87,7 +89,7 @@ class Worker:
         context: Any = multiprocessing.get_context("fork" if hasattr(os, "fork") else "spawn")
         receive_conn, send_conn = context.Pipe(duplex=False)
         process = context.Process(
-            target=_child_ingest_job,
+            target=self._child_target,
             args=(self._settings, job, send_conn),
             daemon=True,
         )
