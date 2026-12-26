@@ -115,6 +115,8 @@ function toChatMessage(message: ConversationMessage): ChatMessage {
     error: null,
     verifierPassed: message.verifier_passed ?? undefined,
     limitReached: message.limit_reached ?? false,
+    feedbackRating: message.feedback_rating ?? undefined,
+    feedbackNote: message.feedback_note ?? null,
     usage:
       message.role === "assistant"
         ? {
@@ -164,6 +166,7 @@ export default function HomePage() {
     number | null
   >(null);
   const [selectionInitialized, setSelectionInitialized] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const selectedWorkspaceIdRef = useRef<string | null>(null);
   const conversationRequestRef = useRef(0);
   const askAbortRef = useRef<AbortController | null>(null);
@@ -420,6 +423,7 @@ export default function HomePage() {
       setExportError(null);
       setSidebarError(null);
       setSidebarNotice(null);
+      setMobileSidebarOpen(false);
     } catch (error: unknown) {
       setSidebarError(
         errorMessage(error, "Không tạo được không gian làm việc."),
@@ -560,6 +564,8 @@ export default function HomePage() {
       setSelectedCitationNumber(null);
       setExportError(null);
       setSidebarError(null);
+      setSidebarNotice(null);
+      setMobileSidebarOpen(false);
     } catch (error: unknown) {
       setSidebarError(
         errorMessage(error, "Không thể xóa không gian làm việc."),
@@ -649,10 +655,25 @@ export default function HomePage() {
     rating: 1 | -1,
     note: string,
   ) => {
-    if (!selectedWorkspaceId) {
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (!workspaceId) {
       throw new Error("Chưa chọn không gian làm việc.");
     }
-    await submitFeedback(selectedWorkspaceId, runId, rating, note);
+    const record = await submitFeedback(workspaceId, runId, rating, note);
+    if (selectedWorkspaceIdRef.current !== workspaceId) {
+      return;
+    }
+    setMessages((current) =>
+      current.map((message) =>
+        message.runId === runId
+          ? {
+              ...message,
+              feedbackRating: record.rating,
+              feedbackNote: record.note,
+            }
+          : message,
+      ),
+    );
   };
 
   const updateAssistant = (
@@ -678,6 +699,7 @@ export default function HomePage() {
     setExportError(null);
     setSidebarError(null);
     setSidebarNotice(null);
+    setMobileSidebarOpen(false);
     void loadConversation(workspaceId, conversationId);
   };
 
@@ -693,6 +715,7 @@ export default function HomePage() {
     setExportError(null);
     setSidebarError(null);
     setSidebarNotice(null);
+    setMobileSidebarOpen(false);
   };
 
   const handleSelectWorkspace = (workspaceId: string) => {
@@ -711,6 +734,7 @@ export default function HomePage() {
     setExportError(null);
     setSidebarError(null);
     setSidebarNotice(null);
+    setMobileSidebarOpen(false);
   };
 
   const handleAsk = async () => {
@@ -824,6 +848,11 @@ export default function HomePage() {
     }
   };
 
+  const closeCitation = () => {
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+  };
+
   const handleCitationSelect = (citation: Citation) => {
     setSelectedCitation(citation);
     const reversed = [...messages].reverse();
@@ -849,15 +878,15 @@ export default function HomePage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-bg lg:h-screen lg:min-h-0 lg:overflow-hidden">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
+    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-bg">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <h1 className="text-base font-semibold text-ink">Trợ lý tài liệu</h1>
           <p className="text-xs text-muted">
             Hỏi đáp có trích dẫn cho doanh nghiệp nhỏ
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
           <span>Dữ liệu mẫu trong hệ thống là dữ liệu tổng hợp</span>
           <nav aria-label="Tài khoản" className="flex items-center gap-2">
             {user.is_admin ? (
@@ -884,7 +913,15 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(240px,280px)_minmax(0,1fr)_minmax(260px,340px)] lg:overflow-hidden">
+      <main className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-1 overflow-hidden lg:grid-cols-[minmax(240px,280px)_minmax(0,1fr)_minmax(260px,340px)]">
+        {mobileSidebarOpen ? (
+          <button
+            type="button"
+            aria-label="Đóng tài liệu và lịch sử"
+            className="fixed inset-0 z-30 cursor-default bg-ink/40 lg:hidden"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+        ) : null}
         <WorkspaceSidebar
           workspaces={workspaces}
           workspacesLoading={workspacesLoading}
@@ -895,9 +932,7 @@ export default function HomePage() {
           conversationsLoading={conversationsLoading}
           selectedConversationId={selectedConversationId}
           historyDisabled={asking}
-          onSelectConversation={(conversationId) => {
-            void handleSelectConversation(conversationId);
-          }}
+          onSelectConversation={handleSelectConversation}
           onDeleteConversation={(conversationId) => {
             void handleDeleteConversation(conversationId);
           }}
@@ -920,10 +955,15 @@ export default function HomePage() {
           exportingFileId={exportingFileId}
           error={sidebarError}
           notice={sidebarNotice}
+          openOnMobile={mobileSidebarOpen}
+          onClose={() => setMobileSidebarOpen(false)}
         />
         <ChatPanel
           workspaceSelected={Boolean(selectedWorkspaceId)}
           filesReady={filesReady}
+          isAdmin={user.is_admin}
+          sidebarOpen={mobileSidebarOpen}
+          onOpenSidebar={() => setMobileSidebarOpen(true)}
           messages={messages}
           question={question}
           onQuestionChange={setQuestion}
@@ -942,6 +982,7 @@ export default function HomePage() {
         <CitationPanel
           citation={selectedCitation}
           citationNumber={selectedCitationNumber}
+          onClose={closeCitation}
         />
       </main>
     </div>

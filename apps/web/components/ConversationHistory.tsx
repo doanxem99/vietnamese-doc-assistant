@@ -34,7 +34,7 @@ export function ConversationHistory({
           type="button"
           disabled={disabled}
           onClick={onNewConversation}
-          className="min-h-8 shrink-0 rounded-md border border-line bg-surface px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+          className="min-h-8 shrink-0 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
         >
           Cuộc trò chuyện mới
         </button>
@@ -48,7 +48,7 @@ export function ConversationHistory({
           Chưa có cuộc trò chuyện. Đặt câu hỏi để bắt đầu.
         </p>
       ) : (
-        <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+        <ul className="mt-2 space-y-1">
           {conversations.map((conversation) => {
             const selected = selectedConversationId === conversation.id;
             return (
@@ -72,7 +72,7 @@ export function ConversationHistory({
                   aria-label={`Xóa cuộc trò chuyện ${conversation.title}`}
                   disabled={disabled}
                   onClick={() => onDeleteConversation(conversation.id)}
-                  className="min-h-8 shrink-0 rounded-md border border-danger-ink/50 px-1.5 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
+                  className="min-h-8 shrink-0 rounded-md border border-danger-ink/50 px-1.5 text-xs font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Xóa
                 </button>

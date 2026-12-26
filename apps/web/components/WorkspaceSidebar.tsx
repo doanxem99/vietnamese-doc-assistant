@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Conversation, FileRecord, Workspace } from "@/lib/api";
 
@@ -33,6 +33,8 @@ type Props = {
   exportingFileId: string | null;
   error: string | null;
   notice: string | null;
+  openOnMobile: boolean;
+  onClose: () => void;
 };
 
 const STATUS_LABEL: Record<FileRecord["status"], string> = {
@@ -86,13 +88,23 @@ export function WorkspaceSidebar({
   exportingFileId,
   error,
   notice,
+  openOnMobile,
+  onClose,
 }: Props) {
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(false);
   const [dismissedCleaningIds, setDismissedCleaningIds] = useState<Set<string>>(
     () => new Set(),
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (openOnMobile) {
+      asideRef.current?.scrollTo({ top: 0 });
+    }
+  }, [openOnMobile]);
 
   const dismissCleaning = (fileId: string) => {
     setDismissedCleaningIds((current) => {
@@ -112,6 +124,7 @@ export function WorkspaceSidebar({
     try {
       await onCreateWorkspace(trimmed);
       setName("");
+      setShowCreateForm(false);
     } finally {
       setCreating(false);
     }
@@ -119,11 +132,28 @@ export function WorkspaceSidebar({
 
   return (
     <aside
+      ref={asideRef}
+      id="workspace-sidebar"
       aria-label="Không gian làm việc và tệp"
-      className="flex min-h-0 flex-col border-b border-line bg-surface lg:border-r lg:border-b-0"
+      className={`min-h-0 flex-col border-line bg-surface ${
+        openOnMobile
+          ? "fixed inset-y-0 left-0 z-40 flex w-[min(22rem,92vw)] overflow-y-auto border-r shadow-xl lg:static lg:z-auto lg:w-auto lg:shrink-0 lg:overflow-y-auto lg:border-r lg:shadow-none"
+          : "hidden overflow-y-auto border-r lg:flex"
+      }`}
     >
-      <div className="border-b border-line p-3">
-        <h2 className="text-sm font-semibold text-ink">Không gian làm việc</h2>
+      <div className="shrink-0 border-b border-line p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-ink">
+            Không gian làm việc
+          </h2>
+          <button
+            type="button"
+            className="min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted lg:hidden"
+            onClick={onClose}
+          >
+            Đóng
+          </button>
+        </div>
         {workspacesLoading ? (
           <p className="mt-1 text-xs text-muted" role="status">
             Đang tải không gian làm việc...
@@ -148,7 +178,7 @@ export function WorkspaceSidebar({
               type="button"
               disabled={!selectedWorkspaceId}
               onClick={onDeleteWorkspace}
-              className="mt-1.5 min-h-8 rounded-md border border-danger-ink/50 px-2 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-1.5 min-h-8 rounded-md border border-danger-ink/50 px-2 text-xs font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
             >
               Xóa không gian
             </button>
@@ -159,26 +189,42 @@ export function WorkspaceSidebar({
           </p>
         )}
 
-        <form className="mt-3" onSubmit={handleCreate}>
-          <label className="block text-xs font-medium text-muted">
-            Tạo không gian mới
-            <input
-              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Ví dụ: Cửa hàng Minh An"
-              maxLength={200}
-              disabled={creating}
-            />
-          </label>
-          <button
-            type="submit"
-            className="mt-2 min-h-11 w-full rounded-md bg-accent px-3 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={creating || !name.trim()}
+        <button
+          type="button"
+          aria-expanded={showCreateForm}
+          aria-controls="create-workspace-form"
+          className="mt-3 min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted"
+          onClick={() => setShowCreateForm((current) => !current)}
+        >
+          {showCreateForm ? "Ẩn tạo không gian" : "Tạo không gian mới"}
+        </button>
+
+        {showCreateForm ? (
+          <form
+            id="create-workspace-form"
+            className="mt-2"
+            onSubmit={handleCreate}
           >
-            {creating ? "Đang tạo..." : "Tạo không gian"}
-          </button>
-        </form>
+            <label className="block text-xs font-medium text-muted">
+              Tên không gian mới
+              <input
+                className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Ví dụ: Cửa hàng Minh An"
+                maxLength={200}
+                disabled={creating}
+              />
+            </label>
+            <button
+              type="submit"
+              className="mt-2 min-h-11 w-full rounded-md bg-accent px-3 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={creating || !name.trim()}
+            >
+              {creating ? "Đang tạo..." : "Tạo không gian"}
+            </button>
+          </form>
+        ) : null}
       </div>
 
       <ConversationHistory
@@ -191,7 +237,7 @@ export function WorkspaceSidebar({
         onNewConversation={onNewConversation}
       />
 
-      <div className="flex min-h-0 flex-1 flex-col p-3">
+      <div className="flex min-h-[24rem] shrink-0 flex-col p-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">Tài liệu</h2>
           <span className="text-xs text-muted tabular-nums">
@@ -244,7 +290,7 @@ export function WorkspaceSidebar({
           </p>
         ) : null}
 
-        <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+        <div className="mt-3">
           {!selectedWorkspaceId ? (
             <p className="text-xs text-muted">
               Tạo không gian làm việc để tải tài liệu lên.
@@ -267,13 +313,13 @@ export function WorkspaceSidebar({
                       <p className="truncate text-xs font-medium text-ink">
                         {file.original_name}
                       </p>
-                      <p className="mt-0.5 text-[11px] text-muted tabular-nums">
+                      <p className="mt-0.5 text-xs text-muted tabular-nums">
                         {file.file_type.toUpperCase()} ·{" "}
                         {formatSize(file.size_bytes)}
                       </p>
                     </div>
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CLASS[file.status]}`}
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium ${STATUS_CLASS[file.status]}`}
                     >
                       {STATUS_LABEL[file.status]}
                     </span>
@@ -283,7 +329,7 @@ export function WorkspaceSidebar({
                     (file.file_type === "xlsx" || file.file_type === "csv") ? (
                       <button
                         type="button"
-                        className="min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        className="min-h-8 rounded-md border border-line px-2 text-xs font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
                         disabled={exportingFileId === file.id}
                         onClick={() =>
                           void onExportFile(file.id, file.original_name)
@@ -297,7 +343,7 @@ export function WorkspaceSidebar({
                     <button
                       type="button"
                       aria-label={`Xóa tệp ${file.original_name}`}
-                      className="min-h-8 rounded-md border border-danger-ink/50 px-2 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg"
+                      className="min-h-8 rounded-md border border-danger-ink/50 px-2 text-xs font-semibold text-danger-ink hover:bg-danger-bg"
                       onClick={() => onDeleteFile(file.id)}
                     >
                       Xóa
@@ -306,13 +352,13 @@ export function WorkspaceSidebar({
                   {file.status === "failed" && file.retryable ? (
                     <div className="mt-1.5">
                       {file.error_message ? (
-                        <p className="text-[11px] text-danger-ink">
+                        <p className="text-xs text-danger-ink">
                           {file.error_message}
                         </p>
                       ) : null}
                       <button
                         type="button"
-                        className="mt-1 min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+                        className="mt-1 min-h-8 rounded-md border border-line px-2 text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
                         disabled={retryingId === file.id}
                         onClick={() => void onRetry(file.id)}
                       >
@@ -329,10 +375,10 @@ export function WorkspaceSidebar({
                       aria-label={`Đề xuất làm sạch dữ liệu cho ${file.original_name}`}
                       className="mt-1.5 rounded-md border border-warn-ink/40 bg-warn-bg px-2 py-1.5 text-warn-ink"
                     >
-                      <p className="text-[11px] font-semibold">
+                      <p className="text-xs font-semibold">
                         Phát hiện lỗi định dạng
                       </p>
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] leading-snug">
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs leading-snug">
                         {file.detected_problems.slice(0, 3).map((problem) => (
                           <li key={problem}>{problem}</li>
                         ))}
@@ -342,11 +388,11 @@ export function WorkspaceSidebar({
                           </li>
                         ) : null}
                       </ul>
-                      <p className="mt-1 text-[11px] leading-snug">
+                      <p className="mt-1 text-xs leading-snug">
                         Làm sạch trên bản sao? Tệp gốc không bị thay đổi.
                       </p>
                       {Object.keys(file.cleaning_preview).length > 0 ? (
-                        <div className="mt-1.5 space-y-0.5 border-t border-warn-ink/20 pt-1.5 text-[11px] leading-snug">
+                        <div className="mt-1.5 space-y-0.5 border-t border-warn-ink/20 pt-1.5 text-xs leading-snug">
                           {Object.entries(file.cleaning_preview)
                             .slice(0, 3)
                             .map(([column, examples]) => (
@@ -363,7 +409,7 @@ export function WorkspaceSidebar({
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         <button
                           type="button"
-                          className="min-h-8 rounded-md bg-accent px-2 text-[11px] font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
+                          className="min-h-8 rounded-md bg-accent px-2 text-xs font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
                           disabled={cleaningId === file.id}
                           aria-busy={cleaningId === file.id}
                           onClick={() => void onClean(file.id)}
@@ -374,7 +420,7 @@ export function WorkspaceSidebar({
                         </button>
                         <button
                           type="button"
-                          className="min-h-8 rounded-md border border-line bg-surface px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                          className="min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
                           disabled={cleaningId === file.id}
                           onClick={() => dismissCleaning(file.id)}
                         >
@@ -383,7 +429,7 @@ export function WorkspaceSidebar({
                       </div>
                     </div>
                   ) : file.status === "ready" && file.clean_applied ? (
-                    <p className="mt-1 text-[11px] text-muted">
+                    <p className="mt-1 text-xs text-muted">
                       Đã làm sạch bản sao
                     </p>
                   ) : null}

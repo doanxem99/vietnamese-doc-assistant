@@ -46,7 +46,7 @@ function formatDate(value: string): string {
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="text-[11px] text-muted">{label}</dt>
+      <dt className="text-xs text-muted">{label}</dt>
       <dd className="mt-0.5 text-sm font-semibold text-ink tabular-nums">
         {value}
       </dd>
@@ -252,7 +252,7 @@ export default function AdminPage() {
                   <h2 className="text-sm font-semibold text-ink">
                     Trung bình {dashboard.averages.run_count} báo cáo
                   </h2>
-                  <span className="text-[11px] text-muted tabular-nums">
+                  <span className="text-xs text-muted tabular-nums">
                     {dashboard.run_count} lần đánh giá
                   </span>
                 </div>
@@ -274,17 +274,17 @@ export default function AdminPage() {
                         {run.split} · {run.questions} câu ×{" "}
                         {run.runs_per_question} lượt
                       </h2>
-                      <p className="mt-0.5 text-[11px] text-muted tabular-nums">
+                      <p className="mt-0.5 text-xs text-muted tabular-nums">
                         {formatDate(run.generated_at)} · commit{" "}
                         <code>{run.commit}</code> · {run.provider}
                       </p>
                     </div>
-                    <span className="text-[11px] text-muted">{run.run_id}</span>
+                    <span className="text-xs text-muted">{run.run_id}</span>
                   </header>
                   <div className="mt-3">
                     <MetricsGrid run={run} />
                   </div>
-                  <p className="mt-3 border-t border-line pt-2 text-[11px] text-muted tabular-nums">
+                  <p className="mt-3 border-t border-line pt-2 text-xs text-muted tabular-nums">
                     Tổng {formatTokens(run.total_tokens)} token ·{" "}
                     {run.total_cost_usd === null
                       ? "chi phí không rõ"
