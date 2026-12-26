@@ -101,7 +101,12 @@ def test_caddy_api_matcher_covers_every_api_route() -> None:
     assert not matches("/workspaces-not-api")
 
 
-def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -> None:
+def test_backup_script_once_creates_dump_and_data_archive_with_retention(
+    tmp_path: Path,
+) -> None:
+    import tarfile
+    import time
+
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     pg_dump = bin_dir / "pg_dump"
@@ -117,11 +122,26 @@ def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -
     )
     pg_dump.chmod(0o755)
     backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    data_dir = tmp_path / "data"
+    (data_dir / "uploads" / "workspace").mkdir(parents=True)
+    (data_dir / "artifacts" / "workspace").mkdir(parents=True)
+    (data_dir / "uploads" / "workspace" / "contract.pdf").write_bytes(b"%PDF-1.4\n")
+    (data_dir / "artifacts" / "workspace" / "chart.png").write_bytes(b"PNG")
+    old_time = time.time() - 30 * 86400
+    old_dump = backup_dir / "testdb_old.dump"
+    old_archive = backup_dir / "testdb_old_data.tar.gz"
+    unrelated = backup_dir / "keep.txt"
+    for path in (old_dump, old_archive, unrelated):
+        path.write_text("old", encoding="utf-8")
+        os.utime(path, (old_time, old_time))
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
         "BACKUP_DIR": str(backup_dir),
+        "BACKUP_DATA_DIR": str(data_dir),
         "PGDATABASE": "testdb",
+        "BACKUP_RETENTION_DAYS": "14",
     }
     result = subprocess.run(
         ["sh", str(ROOT / "infra" / "backup.sh"), "once"],
@@ -133,6 +153,47 @@ def test_backup_script_once_creates_dump_and_honors_backup_dir(tmp_path: Path) -
 
     assert result.returncode == 0, result.stderr
     dumps = list(backup_dir.glob("testdb_*.dump"))
+    archives = list(backup_dir.glob("testdb_*_data.tar.gz"))
     assert len(dumps) == 1
+    assert len(archives) == 1
     assert dumps[0].read_text(encoding="utf-8") == "fake-dump"
+    assert dumps[0].stem.removesuffix(".dump") == archives[0].name.removesuffix("_data.tar.gz")
     assert list(backup_dir.glob("*.tmp")) == []
+    assert not old_dump.exists()
+    assert not old_archive.exists()
+    assert unrelated.exists()
+    with tarfile.open(archives[0], "r:gz") as archive:
+        names = set(archive.getnames())
+    assert "uploads/workspace/contract.pdf" in names
+    assert "artifacts/workspace/chart.png" in names
+
+    missing_env = {**env, "BACKUP_DIR": str(tmp_path / "missing-backups")}
+    missing_env["BACKUP_DATA_DIR"] = str(tmp_path / "missing-data")
+    failed = subprocess.run(
+        ["sh", str(ROOT / "infra" / "backup.sh"), "once"],
+        env=missing_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failed.returncode != 0
+    assert list((tmp_path / "missing-backups").glob("*")) == []
+
+
+def test_production_compose_has_backup_data_mount_memory_limits_and_docs() -> None:
+    compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    deployment = (ROOT / "docs" / "deployment.md").read_text(encoding="utf-8")
+
+    assert "BACKUP_DATA_DIR: /data" in compose
+    assert "${DATA_DIR:-/srv/vda/data}:/data:ro" in compose
+    for limit in ("128m", "256m", "1536m", "768m"):
+        assert f"mem_limit: {limit}" in compose
+    assert compose.count("mem_limit:") == 7
+    assert "at least 4 GB RAM" in deployment
+    assert "at least 2 GB RAM" not in deployment
+    assert "_data.tar.gz" in deployment
+    assert "rsync" in deployment
+    assert "delete that account again" in deployment
+    assert "14 days" in deployment
+    for label in ("caddy", "web", "api", "worker", "db", "redis", "backup"):
+        assert f"| {label} |" in deployment

@@ -133,6 +133,9 @@ def test_delete_account_removes_all_owned_rows_and_files_but_not_other_user(
         artifact_dir_a = artifact_root / str(workspace_a) / str(run_id)
         artifact_dir_a.mkdir(parents=True)
         (artifact_dir_a / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        staging_file = artifact_root / "_sandbox_data" / str(workspace_a) / "run" / "copy.pdf"
+        staging_file.parent.mkdir(parents=True)
+        staging_file.write_bytes(b"staged copy")
 
         user_b = create_user(
             db_conn,
@@ -181,10 +184,29 @@ def test_delete_account_removes_all_owned_rows_and_files_but_not_other_user(
         assert _count(db_conn, "users", column="id", value=user_a_id) == 0
         assert not (upload_dir / str(workspace_a)).exists()
         assert not (artifact_root / str(workspace_a)).exists()
+        assert not (artifact_root / "_sandbox_data").exists()
         assert (upload_dir / str(workspace_b.id)).exists()
         assert (artifact_root / str(workspace_b.id)).exists()
         assert _count(db_conn, "users", column="id", value=user_b.id) == 1
         assert _count(db_conn, "workspaces", column="owner_user_id", value=user_b.id) == 1
+
+
+def test_api_startup_clears_stale_sandbox_staging(tmp_path: Path) -> None:
+    artifact_root = tmp_path / "artifacts"
+    stale = artifact_root / "_sandbox_data" / "leaked-workspace" / "run" / "contract.pdf"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"stale copy")
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=artifact_root,
+    )
+
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/health").status_code == 200
+
+    assert not (artifact_root / "_sandbox_data").exists()
 
 
 def test_delete_account_requires_login(

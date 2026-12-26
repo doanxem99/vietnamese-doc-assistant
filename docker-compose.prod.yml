@@ -4,6 +4,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    mem_limit: 128m
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env.prod}
     ports:
@@ -30,6 +31,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: https://${DOMAIN:?Set DOMAIN in .env.prod}
     restart: unless-stopped
+    mem_limit: 256m
     environment:
       NEXT_PUBLIC_API_URL: https://${DOMAIN}
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}
@@ -58,6 +60,7 @@ services:
       context: .
       dockerfile: infra/Dockerfile.api.prod
     restart: unless-stopped
+    mem_limit: 1536m
     environment:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:?Set OPENCODE_API_KEY in .env.prod}
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}
@@ -102,6 +105,7 @@ services:
       context: .
       dockerfile: infra/Dockerfile.worker
     restart: unless-stopped
+    mem_limit: 768m
     environment:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:?Set OPENCODE_API_KEY in .env.prod}
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-https://opencode.ai/inference/go}
@@ -135,6 +139,7 @@ services:
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    mem_limit: 768m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
@@ -156,6 +161,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: 128m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -169,6 +175,7 @@ services:
       context: .
       dockerfile: infra/Dockerfile.backup
     restart: unless-stopped
+    mem_limit: 128m
     environment:
       PGHOST: db
       PGPORT: 5432
@@ -176,10 +183,12 @@ services:
       PGUSER: ${POSTGRES_USER:-app}
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
       BACKUP_DIR: /backups
+      BACKUP_DATA_DIR: /data
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
     volumes:
       - ${BACKUP_DIR:-/srv/vda/backups}:/backups
+      - ${DATA_DIR:-/srv/vda/data}:/data:ro
     depends_on:
       db:
         condition: service_healthy

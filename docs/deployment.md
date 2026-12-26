@@ -2,11 +2,11 @@
 
 **Status (2026-12-24):** the owner deferred cloud deployment; no cloud resources, accounts, domains, or costs were created. Production Compose, Caddy config, backup/restore, and the production API image were validated locally. A live public deployment remains pending if the owner later approves a provider, server, domain, and cost.
 
-Production runs one Docker Compose stack (`docker-compose.prod.yml`) on a single Linux server. Caddy terminates HTTPS for one public domain and routes API paths to FastAPI and everything else to Next.js. PostgreSQL and Redis stay on the internal Compose network; a backup container writes daily custom-format database dumps to the host backup directory.
+Production runs one Docker Compose stack (`docker-compose.prod.yml`) on a single Linux server. Caddy terminates HTTPS for one public domain and routes API paths to FastAPI and everything else to Next.js. PostgreSQL and Redis stay on the internal Compose network; a backup container mounts the data directory read-only and writes daily custom-format database dumps plus a gzip archive of uploads and artifacts to the host backup directory, with matching retention.
 
 ## Prerequisites
 
-- Linux server with Docker Engine and the Compose plugin (for example Ubuntu 24.04), at least 2 GB RAM and 20 GB disk.
+- Linux server with Docker Engine and the Compose plugin (for example Ubuntu 24.04), at least 4 GB RAM and 20 GB disk (the production Compose service memory limits total about 3.7 GB; exporting a large 19 MB CSV was observed near 1 GB API memory).
 - A domain name whose `A`/`AAAA` DNS record points to the server public IP.
 - Inbound TCP 80 and TCP/UDP 443 open on the server firewall; no direct public ports for API, web, PostgreSQL, or Redis.
 - An OpenCode API key and the production environment file `.env.prod` copied from `.env.prod.example`.
@@ -29,7 +29,7 @@ Build the sandbox image on the host (the API container launches sandbox containe
 docker build -f infra/Dockerfile.sandbox -t vda-sandbox:local .
 ```
 
-The API container and host must see the same absolute `DATA_DIR` path (default `/srv/vda/data`) so sandbox bind mounts resolve. Keep `DATA_DIR` and `BACKUP_DIR` absolute. `evals/reports` is mounted read-only into the API container for the admin dashboard.
+The API container and host must see the same absolute `DATA_DIR` path (default `/srv/vda/data`) so sandbox bind mounts resolve. Keep `DATA_DIR` and `BACKUP_DIR` absolute. `evals/reports` is mounted read-only into the API container for the admin dashboard. Production Compose mounts `DATA_DIR` read-only at `/data` in the backup service so backups include uploads and artifacts.
 
 ## Start and verify
 
@@ -65,7 +65,12 @@ python -m evals.load_sample --api-base-url https://your-domain.example \
 
 ## Backups
 
-The `backup` service runs `pg_dump --format=custom` immediately at startup and every `BACKUP_INTERVAL_SECONDS` (default 86400 = daily). Dumps are written to `${BACKUP_DIR}/${POSTGRES_DB}_YYYYMMDDTHHMMSSZ.dump`; files older than `BACKUP_RETENTION_DAYS` (default 14) are removed. Files are written to a temporary `.tmp` name and moved into place only after a successful dump.
+The `backup` service runs immediately at startup and every `BACKUP_INTERVAL_SECONDS` (default 86400 = daily). Each cycle writes a matching pair to `${BACKUP_DIR}` with the same `YYYYMMDDTHHMMSSZ` timestamp:
+
+- `${POSTGRES_DB}_YYYYMMDDTHHMMSSZ.dump`: `pg_dump --format=custom` database dump.
+- `${POSTGRES_DB}_YYYYMMDDTHHMMSSZ_data.tar.gz`: gzip tar archive of `uploads` and `artifacts` from the read-only `/data` mount (`DATA_DIR`).
+
+Both files are written via temporary `.tmp` names and moved into place only after success. Files older than `BACKUP_RETENTION_DAYS` (default 14 days) are removed for both dumps and data archives. The backup service is memory-limited to 128 MB.
 
 Manual backup:
 
@@ -74,17 +79,27 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm backup o
 docker compose -f docker-compose.prod.yml --env-file .env.prod logs --tail=20 backup
 ```
 
-Restore into a running database (stop API/worker first if replacing live data; replace `/srv/vda/backups` if you changed `BACKUP_DIR`):
+To copy backups to another machine, copy the whole `${BACKUP_DIR}` directory (both `.dump` and `_data.tar.gz` pairs with the same timestamp) using your usual encrypted transfer tool, for example:
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod stop api worker
+rsync -a --delete /srv/vda/backups/ backup-host:/srv/vda-backups/
+```
+
+Restore into an empty stack (or stop API/worker first if replacing live data) using the dump and data archive with the same timestamp; replace `/srv/vda/backups` if you changed `BACKUP_DIR`:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod down
+# keep the named pgdata volume if only restoring logical data, or recreate it for an empty stack
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d db redis
 docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-deps \
   -v /srv/vda/backups:/backups:ro --entrypoint sh db -c \
   'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h db --clean --if-exists --no-owner --no-privileges -U "$POSTGRES_USER" -d "$POSTGRES_DB" /backups/<dump-file>.dump'
-docker compose -f docker-compose.prod.yml --env-file .env.prod start api worker
+sudo mkdir -p /srv/vda/data
+sudo tar -xzf /srv/vda/backups/<timestamp>_data.tar.gz -C /srv/vda/data
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
-The dump directory is mounted into a one-off `db`-image container that connects to the `db` service with the service credentials. Test restore on a temporary database before relying on a backup:
+The archive stores `uploads` and `artifacts` at its top level, so extracting into `DATA_DIR` restores original files, cleaned copies, charts and output files. The API clears leftover `artifacts/_sandbox_data` staging on startup and account deletion. If a restored backup contains an account that was deleted after the backup was taken, delete that account again after restore so it does not stay active. Restore validation on a temporary database before relying on a backup:
 
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod exec db \
@@ -93,6 +108,22 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm --no-dep
   -v /srv/vda/backups:/backups:ro --entrypoint sh db -c \
   'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h db --no-owner --no-privileges -U "$POSTGRES_USER" -d restore_test /backups/<dump-file>.dump'
 ```
+
+## Memory limits
+
+Production Compose sets per-service `mem_limit` values summarised here (MiB):
+
+| Service | Limit |
+|---|---:|
+| caddy | 128m |
+| web | 256m |
+| api | 1536m |
+| worker | 768m |
+| db | 768m |
+| redis | 128m |
+| backup | 128m |
+
+These total about 3.7 GB, leaving headroom on a 4 GB minimum server. The API limit leaves room for exports that were observed near 1 GB while handling a 19 MB CSV.
 
 ## Operations and rollback
 

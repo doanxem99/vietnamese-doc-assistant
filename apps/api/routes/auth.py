@@ -35,6 +35,7 @@ from core.repository import (
     delete_user_account,
     get_user_by_email,
 )
+from core.sandbox.runner import clear_sandbox_staging
 from core.storage import FileStorage
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -209,6 +210,7 @@ def delete_account_endpoint(
         for workspace_id in workspace_ids:
             upload_storage.delete_workspace(workspace_id)
             artifact_storage.delete_workspace(workspace_id)
+        clear_sandbox_staging(settings.artifact_root)
     except (OSError, ValueError) as exc:
         db.rollback()
         raise HTTPException(

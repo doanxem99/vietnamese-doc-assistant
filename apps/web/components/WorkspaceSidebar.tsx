@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import type { Conversation, FileRecord, Workspace } from "@/lib/api";
@@ -271,6 +272,15 @@ export function WorkspaceSidebar({
         >
           {uploadBusy ? "Đang tải tệp lên..." : "Chọn tệp để tải lên"}
         </button>
+        <p className="mt-1.5 text-xs leading-relaxed text-muted">
+          Nội dung tệp được gửi tới nhà cung cấp AI bên ngoài.{" "}
+          <Link
+            href="/privacy"
+            className="inline-flex min-h-6 items-center text-accent-strong underline underline-offset-2 hover:text-ink"
+          >
+            Chính sách dữ liệu
+          </Link>
+        </p>
 
         {notice ? (
           <p

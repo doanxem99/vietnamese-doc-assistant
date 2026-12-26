@@ -18,7 +18,7 @@ from apps.api.routes.workspaces import router as workspaces_router
 from core.db import run_migrations
 from core.llm import Embedder, LLMClient
 from core.queue import RedisJobQueue
-from core.sandbox.runner import SandboxRunner
+from core.sandbox.runner import SandboxRunner, clear_sandbox_staging
 from core.storage import FileStorage
 
 
@@ -27,6 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
         run_migrations(conn)
+    clear_sandbox_staging(settings.artifact_root)
     yield
     queue: Any = app.state.queue
     close = getattr(queue, "close", None)
