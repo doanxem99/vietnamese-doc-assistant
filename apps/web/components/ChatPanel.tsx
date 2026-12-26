@@ -2,7 +2,12 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { apiUrl, type ArtifactRef, type Citation } from "@/lib/api";
+import {
+  apiUrl,
+  isWordCitation,
+  type ArtifactRef,
+  type Citation,
+} from "@/lib/api";
 
 import { AnswerFeedback } from "./AnswerFeedback";
 
@@ -713,9 +718,13 @@ export function ChatPanel({
                             onClick={() => onCitationSelect(citation)}
                           >
                             [{index + 1}] {citation.file_name ?? "Nguồn"}
-                            {citation.page_number
-                              ? ` · trang ${citation.page_number}`
-                              : ""}
+                            {isWordCitation(citation)
+                              ? citation.section
+                                ? ` · ${citation.section}`
+                                : ""
+                              : citation.page_number
+                                ? ` · trang ${citation.page_number}`
+                                : ""}
                           </button>
                         ))}
                       </div>

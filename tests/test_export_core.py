@@ -71,6 +71,55 @@ def test_render_docx_contains_answers_citations_and_chart() -> None:
     assert len(document.inline_shapes) == 1
 
 
+def test_render_exports_use_section_not_page_for_word_citations() -> None:
+    messages = [
+        ExportMessage(
+            role="assistant",
+            content="Mức phạt là 8%.",
+            citations=[
+                {
+                    "file_name": "hop_dong.docx",
+                    "file_type": "docx",
+                    "page_number": 1,
+                    "section": "Điều 5. Phạt vi phạm",
+                    "text": "Phạt vi phạm là 8% giá trị hợp đồng.",
+                },
+                {
+                    "file_name": "phu_luc.docx",
+                    "page_number": 1,
+                    "section": "Điều 2. Điều chỉnh",
+                    "text": "Nội dung phụ lục.",
+                },
+            ],
+        )
+    ]
+    docx_data = render_conversation_docx(
+        "Hợp đồng Word",
+        datetime(2026, 12, 23, tzinfo=UTC),
+        messages,
+    )
+    document = Document(BytesIO(docx_data))
+    docx_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    assert "trang 1" not in docx_text
+    assert "[1] hop_dong.docx · Điều 5. Phạt vi phạm" in docx_text
+    assert "[2] phu_luc.docx · Điều 2. Điều chỉnh" in docx_text
+
+    pdf_data = render_conversation_pdf(
+        "Hợp đồng Word",
+        datetime(2026, 12, 23, tzinfo=UTC),
+        messages,
+    )
+    pdf: Any = pymupdf.open(stream=pdf_data, filetype="pdf")
+    try:
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+        assert "trang 1" not in pdf_text.lower()
+        assert "Điều 5. Phạt vi phạm" in pdf_text
+        assert "Điều 2. Điều chỉnh" in pdf_text
+        assert "8% giá trị hợp đồng." in pdf_text
+    finally:
+        pdf.close()
+
+
 def test_render_pdf_contains_vietnamese_text_citations_and_chart() -> None:
     long_messages = _messages()
     long_messages.append(ExportMessage(role="assistant", content="Nội dung dài.\n" * 80))

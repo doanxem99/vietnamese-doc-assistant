@@ -117,10 +117,20 @@ export type Citation = {
   chunk_id: string;
   file_id: string | null;
   file_name: string | null;
+  file_type?: string | null;
   page_number: number | null;
   section: string | null;
   text: string | null;
 };
+
+export function isWordCitation(
+  citation: Pick<Citation, "file_name" | "file_type">,
+): boolean {
+  if (citation.file_type?.toLowerCase() === "docx") {
+    return true;
+  }
+  return citation.file_name?.toLowerCase().endsWith(".docx") === true;
+}
 
 export type ArtifactFile = {
   name: string;
