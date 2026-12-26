@@ -127,7 +127,7 @@ def test_chat_parses_content_tool_calls_usage_and_sends_stable_session() -> None
     assert "tools" not in json.loads(requests[1].content)
 
 
-def test_chat_rejects_invalid_tool_arguments() -> None:
+def test_chat_returns_malformed_tool_arguments_as_tool_error_metadata() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             200,
@@ -156,8 +156,95 @@ def test_chat_rejects_invalid_tool_arguments() -> None:
         sleep=lambda _: None,
     )
 
-    with pytest.raises(LLMProviderError, match="tool arguments"):
-        client.chat([ChatMessage(role="user", content="Xin chào")])
+    response = client.chat([ChatMessage(role="user", content="Xin chào")])
+
+    call = response.tool_calls[0]
+    assert call.name == "list_files"
+    assert call.arguments == {}
+    assert call.arguments_error is not None
+    assert "invalid JSON" in call.arguments_error
+
+
+def test_chat_honours_retry_after_header() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx2.Response(
+                429,
+                headers={"Retry-After": "2"},
+                json={"error": {"message": "rate limited"}},
+            )
+        return httpx2.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        )
+
+    client = OpenCodeGoClient(
+        make_config(backoff_seconds=0.5),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        sleep=sleeps.append,
+    )
+
+    response = client.chat([ChatMessage(role="user", content="hello")])
+
+    assert response.content == "ok"
+    assert attempts == 2
+    assert sleeps == [2.0]
+
+
+def test_chat_skips_retries_that_do_not_fit_remaining_timeout() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx2.Response(
+            503,
+            headers={"Retry-After": "5"},
+            json={"error": {"message": "unavailable"}},
+        )
+
+    client = OpenCodeGoClient(
+        make_config(backoff_seconds=0.5),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        sleep=sleeps.append,
+    )
+
+    with pytest.raises(LLMProviderError):
+        client.chat([ChatMessage(role="user", content="hello")], timeout_seconds=1.0)
+
+    assert attempts == 1
+    assert sleeps == []
+
+
+def test_chat_passes_remaining_timeout_to_request_and_stops_at_zero() -> None:
+    captured: list[dict[str, float] | None] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        timeout = request.extensions.get("timeout")
+        captured.append(timeout if isinstance(timeout, dict) else None)
+        return httpx2.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        )
+
+    client = OpenCodeGoClient(
+        make_config(timeout_seconds=60.0),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        sleep=lambda _: None,
+    )
+
+    client.chat([ChatMessage(role="user", content="hello")], timeout_seconds=3.5)
+    assert captured[0] is not None
+    assert captured[0]["read"] == pytest.approx(3.5)
+
+    with pytest.raises(LLMProviderError, match="timed out"):
+        client.chat([ChatMessage(role="user", content="hello")], timeout_seconds=0.0)
 
 
 def test_embed_returns_vectors_in_index_order_and_captures_usage() -> None:

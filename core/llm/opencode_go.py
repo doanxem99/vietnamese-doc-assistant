@@ -6,6 +6,8 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx2
@@ -90,6 +92,7 @@ class OpenCodeGoClient:
         temperature: float = 0.0,
         session_id: str | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
         payload: dict[str, Any] = {
             "model": model or self._config.chat_model,
@@ -115,6 +118,7 @@ class OpenCodeGoClient:
             f"{self._base_url}/openai/v1/chat/completions",
             payload,
             headers,
+            timeout_seconds=timeout_seconds,
         )
         return self._parse_chat_response(data)
 
@@ -141,32 +145,51 @@ class OpenCodeGoClient:
         url: str,
         payload: dict[str, Any],
         headers: dict[str, str],
+        *,
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
         attempt = 0
         while True:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LLMProviderError("OpenCode Go request timed out")
+                request_timeout = min(self._config.timeout_seconds, remaining)
+            else:
+                request_timeout = self._config.timeout_seconds
             try:
                 response = self._client.post(
                     url,
                     json=payload,
                     headers=headers,
-                    timeout=self._config.timeout_seconds,
+                    timeout=request_timeout,
                 )
             except (httpx2.TimeoutException, httpx2.TransportError) as exc:
-                if attempt >= self._config.max_retries:
+                delay = self._retry_delay(attempt)
+                if not self._can_retry(attempt, deadline, delay):
                     raise LLMProviderError(
                         f"OpenCode Go request failed: {type(exc).__name__}"
                     ) from exc
-                self._wait_before_retry(attempt)
+                self._sleep_before_retry(delay)
                 attempt += 1
                 continue
 
             if response.status_code >= 400:
                 if self._is_retryable(response.status_code) and attempt < self._config.max_retries:
+                    delay = self._retry_delay(
+                        attempt,
+                        self._retry_after_seconds(response),
+                    )
+                    if deadline is not None and time.monotonic() + delay >= deadline:
+                        raise LLMProviderError(
+                            f"OpenCode Go request failed with HTTP {response.status_code}"
+                        )
                     logger.warning(
                         "OpenCode Go request failed with HTTP %s; retrying",
                         response.status_code,
                     )
-                    self._wait_before_retry(attempt)
+                    self._sleep_before_retry(delay)
                     attempt += 1
                     continue
                 raise LLMProviderError(
@@ -181,10 +204,43 @@ class OpenCodeGoClient:
                 raise LLMProviderError("OpenCode Go returned an unexpected JSON payload")
             return data
 
-    def _wait_before_retry(self, attempt: int) -> None:
-        delay = self._config.backoff_seconds * (2**attempt)
+    def _retry_delay(self, attempt: int, retry_after: float | None = None) -> float:
+        delay = self._config.backoff_seconds * (2.0**attempt)
+        if retry_after is not None:
+            return max(delay, retry_after)
+        return float(delay)
+
+    def _sleep_before_retry(self, delay: float) -> None:
         if delay > 0:
             self._sleep(delay)
+
+    def _can_retry(
+        self,
+        attempt: int,
+        deadline: float | None,
+        delay: float,
+    ) -> bool:
+        if attempt >= self._config.max_retries:
+            return False
+        return deadline is None or time.monotonic() + delay < deadline
+
+    @staticmethod
+    def _retry_after_seconds(response: httpx2.Response) -> float | None:
+        raw = response.headers.get("retry-after")
+        if raw is None:
+            return None
+        value = raw.strip()
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            pass
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return max(0.0, (parsed - datetime.now(UTC)).total_seconds())
 
     @staticmethod
     def _is_retryable(status_code: int) -> bool:
@@ -230,19 +286,28 @@ class OpenCodeGoClient:
                 raise LLMProviderError("OpenCode Go returned invalid tool call")
             name = function.get("name")
             raw_arguments = function.get("arguments", "{}")
-            if not isinstance(name, str) or not isinstance(raw_arguments, str):
+            if not isinstance(name, str):
                 raise LLMProviderError("OpenCode Go returned invalid tool call")
-            try:
-                arguments = json.loads(raw_arguments)
-            except json.JSONDecodeError as exc:
-                raise LLMProviderError("OpenCode Go returned invalid tool arguments JSON") from exc
-            if not isinstance(arguments, dict):
-                raise LLMProviderError("OpenCode Go tool arguments must be a JSON object")
+            arguments: dict[str, Any] = {}
+            arguments_error: str | None = None
+            if not isinstance(raw_arguments, str):
+                arguments_error = "arguments must be a JSON string"
+            else:
+                try:
+                    parsed = json.loads(raw_arguments)
+                except json.JSONDecodeError:
+                    arguments_error = "invalid JSON"
+                else:
+                    if isinstance(parsed, dict):
+                        arguments = parsed
+                    else:
+                        arguments_error = "arguments must be a JSON object"
             tool_calls.append(
                 ToolCall(
                     id=str(raw_tool_call.get("id", "")),
                     name=name,
                     arguments=arguments,
+                    arguments_error=arguments_error,
                 )
             )
         return tool_calls

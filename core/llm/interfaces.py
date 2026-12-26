@@ -25,6 +25,7 @@ class ToolCall(BaseModel):
     id: str
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments_error: str | None = None
 
 
 class ChatMessage(BaseModel):
@@ -95,6 +96,7 @@ class LLMClient(Protocol):
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse: ...
 
 

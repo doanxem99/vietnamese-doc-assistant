@@ -114,7 +114,11 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
     assert response.headers["content-type"].startswith("text/event-stream")
     events = parse_sse(response.text)
     names = [name for name, _ in events]
-    assert names[0] == "answer_delta"
+    assert names[0] == "conversation"
+    first_conversation_id = events[0][1]["conversation_id"]
+    assert first_conversation_id
+    assert "status" in names
+    assert names.index("status") < names.index("answer_delta")
     assert names[-3:] == ["citations", "artifacts", "done"]
     deltas = [data["text"] for name, data in events if name == "answer_delta"]
     assert "".join(deltas) == "Doanh thu năm 2026 là 3.136.217.000 đồng."
@@ -131,6 +135,7 @@ def test_question_stream_emits_answer_citations_artifacts_and_done(
     assert "3136217000" in artifacts[0]["stdout"]
     assert artifacts[0]["files"] == []
     done = events[-1][1]
+    assert done["conversation_id"] == first_conversation_id
     assert done["verifier_passed"] is True
     assert done["refusal"] is False
     assert done["run_id"]

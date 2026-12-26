@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
@@ -15,11 +15,15 @@ from core.agent.routing import RoutingDecision
 from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.tools import TOOL_DEFINITIONS, AgentToolkit, ToolOutput, is_search_result_list
 from core.agent.verifier import REFUSAL_ANSWER, VerifierResult
-from core.llm import ChatMessage, LLMClient, ToolCall
+from core.llm import ChatMessage, LLMClient, LLMProviderError, ToolCall
 from core.models import ConversationMessage
 from core.repository import append_agent_trace, create_run_log, finish_run_log
 from core.retrieval.hybrid import RetrievedChunk
-from core.sandbox.runner import RunPythonResult
+from core.sandbox.runner import (
+    SANDBOX_UNAVAILABLE_ANSWER,
+    RunPythonResult,
+    SandboxUnavailableError,
+)
 
 MAX_TOOL_CALLS = 12
 MAX_SEARCH_CALLS = 2
@@ -27,6 +31,11 @@ MAX_SECONDS = 120.0
 MAX_RUN_PYTHON_RETRIES = 3
 MAX_HISTORY_MESSAGES = 6
 MAX_HISTORY_CHARS = 1000
+STATUS_SEARCHING = "Đang tìm trong tài liệu"
+STATUS_CALCULATING = "Đang tính toán"
+STATUS_VERIFYING = "Đang kiểm chứng câu trả lời"
+STATUS_SYNTHESIZING = "Đang tổng hợp câu trả lời"
+PROVIDER_FAILURE_ANSWER = "Không thể kết nối mô hình. Vui lòng thử lại."
 SEARCH_LIMIT_NOTE = (
     "Đã đủ lượt search_documents. Hãy gọi final_answer ngay với kết quả đã có hoặc câu từ chối."
 )
@@ -152,6 +161,12 @@ class Agent:
         self._routing_decision = routing_decision
 
     def run(self, question: str) -> AgentRunResult:
+        for event in self.stream(question):
+            if isinstance(event, AgentRunResult):
+                return event
+        raise RuntimeError("Agent stream ended without a result")
+
+    def stream(self, question: str) -> Iterator[str | AgentRunResult]:
         run_id = uuid4()
         started_at = self._clock()
         create_run_log(
@@ -211,6 +226,41 @@ class Agent:
             )
             self._conn.commit()
             trace_index += 1
+
+        def remaining_seconds() -> float:
+            return max(0.0, self._max_seconds - (self._clock() - started_at))
+
+        def chat_with_guard(
+            chat_messages: list[ChatMessage],
+            *,
+            tools: list[Any] | None,
+        ) -> Any:
+            try:
+                return self._llm.chat(
+                    chat_messages,
+                    tools=tools,
+                    temperature=0.0,
+                    timeout_seconds=remaining_seconds(),
+                )
+            except LLMProviderError:
+                elapsed = round(self._clock() - started_at, 3)
+                trace("provider_error", {"elapsed_seconds": elapsed})
+                finish_run_log(
+                    self._conn,
+                    run_id=run_id,
+                    workspace_id=self._workspace_id,
+                    final_answer=PROVIDER_FAILURE_ANSWER,
+                    verifier_result={
+                        "passed": False,
+                        "errors": ["provider_error"],
+                        "limit_reached": False,
+                    },
+                    total_tokens=total_tokens,
+                    cost_usd=total_cost if cost_seen else None,
+                    total_seconds=elapsed,
+                )
+                self._conn.commit()
+                raise
 
         def finish(
             answer: str,
@@ -298,11 +348,7 @@ class Agent:
         def limit_fallback(reason: str) -> AgentRunResult:
             nonlocal total_tokens, total_cost, cost_seen, model_calls, verifier_attempts
             messages.append(ChatMessage(role="user", content=LIMIT_FINAL_PROMPT))
-            response = self._llm.chat(
-                messages,
-                tools=final_answer_tools,
-                temperature=0.0,
-            )
+            response = chat_with_guard(messages, tools=final_answer_tools)
             model_calls += 1
             usage = response.usage
             total_tokens += usage.total_tokens
@@ -388,16 +434,21 @@ class Agent:
 
         while True:
             if self._clock() - started_at >= self._max_seconds:
-                return limit_fallback("Đã đạt giới hạn thời gian xử lý.")
+                yield STATUS_SYNTHESIZING
+                yield limit_fallback("Đã đạt giới hạn thời gian xử lý.")
+                return
             if tool_call_count >= self._max_tool_calls:
-                return limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
+                yield STATUS_SYNTHESIZING
+                yield limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
+                return
 
             available_tools = (
                 search_limited_tools
                 if search_call_count >= self._max_search_calls
                 else TOOL_DEFINITIONS
             )
-            response = self._llm.chat(messages, tools=available_tools, temperature=0.0)
+            yield STATUS_SYNTHESIZING if steps else STATUS_SEARCHING
+            response = chat_with_guard(messages, tools=available_tools)
             model_calls += 1
             usage = response.usage
             total_tokens += usage.total_tokens
@@ -458,7 +509,8 @@ class Agent:
                     },
                 )
                 if verifier.passed or verifier_attempts > 1:
-                    return finish(answer_text, [], [], verifier)
+                    yield finish(answer_text, [], [], verifier)
+                    return
                 messages.append(
                     ChatMessage(role="user", content=verifier_retry_message(verifier.errors))
                 )
@@ -466,6 +518,44 @@ class Agent:
 
             tool_calls = response.tool_calls
             for tool_index, tool_call in enumerate(tool_calls):
+                if tool_call.name == "run_python":
+                    yield STATUS_CALCULATING
+                elif tool_call.name == "final_answer":
+                    yield STATUS_VERIFYING
+                else:
+                    yield STATUS_SEARCHING
+                if tool_call.arguments_error is not None:
+                    error_text = (
+                        f"Lỗi công cụ {tool_call.name}: tham số không hợp lệ "
+                        f"({tool_call.arguments_error}). Hãy gửi lại lời gọi công cụ "
+                        "với JSON hợp lệ."
+                    )
+                    steps.append(
+                        AgentStep(
+                            step_index=len(steps),
+                            tool_name=tool_call.name,
+                            arguments=tool_call.arguments,
+                            result=error_text,
+                            is_error=True,
+                        )
+                    )
+                    trace(
+                        "tool_call",
+                        {
+                            "tool_name": tool_call.name,
+                            "arguments": tool_call.arguments,
+                            "result": error_text,
+                            "is_error": True,
+                        },
+                    )
+                    messages.append(
+                        ChatMessage(
+                            role="tool",
+                            tool_call_id=tool_call.id,
+                            content=with_budget(error_text),
+                        )
+                    )
+                    continue
                 if tool_call.name == "final_answer":
                     answer_text, citations, artifacts, extra_errors = parse_final_answer(tool_call)
                     answer_text, citations = prune_citations(answer_text, citations, seen_chunks)
@@ -509,7 +599,8 @@ class Agent:
                         },
                     )
                     if verifier.passed or verifier_attempts > 1:
-                        return finish(answer_text, citations, artifacts, verifier)
+                        yield finish(answer_text, citations, artifacts, verifier)
+                        return
                     messages.append(
                         ChatMessage(
                             role="tool",
@@ -536,7 +627,9 @@ class Agent:
                                 content=with_budget(SKIPPED_TOOL_RESULT),
                             )
                         )
-                    return limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
+                    yield STATUS_SYNTHESIZING
+                    yield limit_fallback("Đã đạt giới hạn số lần gọi công cụ.")
+                    return
                 tool_call_count += 1
 
                 executed_search = False
@@ -558,7 +651,55 @@ class Agent:
                     if tool_call.name == "search_documents":
                         search_call_count += 1
                         executed_search = True
-                    output = self._toolkit.execute(tool_call.name, tool_call.arguments)
+                    try:
+                        output = self._toolkit.execute(tool_call.name, tool_call.arguments)
+                    except (SandboxUnavailableError, OSError) as exc:
+                        if tool_call.name != "run_python":
+                            raise
+                        failure_text = str(exc) or SANDBOX_UNAVAILABLE_ANSWER
+                        steps.append(
+                            AgentStep(
+                                step_index=len(steps),
+                                tool_name=tool_call.name,
+                                arguments=tool_call.arguments,
+                                result=failure_text,
+                                is_error=True,
+                            )
+                        )
+                        trace(
+                            "tool_call",
+                            {
+                                "tool_name": tool_call.name,
+                                "arguments": tool_call.arguments,
+                                "result": failure_text,
+                                "is_error": True,
+                            },
+                        )
+                        yield finish(
+                            SANDBOX_UNAVAILABLE_ANSWER,
+                            [],
+                            [],
+                            VerifierResult(
+                                passed=False,
+                                errors=[SANDBOX_UNAVAILABLE_ANSWER],
+                            ),
+                        )
+                        return
+                    if (
+                        tool_call.name == "run_python"
+                        and isinstance(output.data, RunPythonResult)
+                        and output.data.exit_code == 125
+                    ):
+                        yield finish(
+                            SANDBOX_UNAVAILABLE_ANSWER,
+                            [],
+                            [],
+                            VerifierResult(
+                                passed=False,
+                                errors=[SANDBOX_UNAVAILABLE_ANSWER],
+                            ),
+                        )
+                        return
 
                 if tool_call.name == "search_documents" and is_search_result_list(output.data):
                     for chunk in output.data:

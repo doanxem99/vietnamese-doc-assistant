@@ -17,6 +17,13 @@ SANDBOX_UID = 10001
 ARTIFACT_DIR_MODE = 0o770
 
 
+class SandboxUnavailableError(RuntimeError):
+    """Raised when Docker or the sandbox image cannot run Python."""
+
+
+SANDBOX_UNAVAILABLE_ANSWER = "Chức năng tính toán đang gặp sự cố"
+
+
 class SandboxArtifact(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -218,6 +225,12 @@ class SandboxRunner:
                 if len(stderr) > MAX_STDOUT_CHARS:
                     stderr = stderr[-MAX_STDOUT_CHARS:]
                 exit_code = completed.returncode
+                if exit_code == 125:
+                    raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER)
+            except SandboxUnavailableError:
+                raise
+            except OSError as exc:
+                raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER) from exc
             except subprocess.TimeoutExpired as exc:
                 self._remove_container(container_name)
                 timed_out = True

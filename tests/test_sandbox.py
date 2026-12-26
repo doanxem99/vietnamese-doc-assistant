@@ -8,7 +8,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from core.sandbox.runner import MAX_STDOUT_CHARS, SandboxRunner
+from core.sandbox.runner import (
+    MAX_STDOUT_CHARS,
+    SANDBOX_UNAVAILABLE_ANSWER,
+    SandboxRunner,
+    SandboxUnavailableError,
+)
 
 SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "vda-sandbox:local")
 
@@ -71,6 +76,32 @@ def test_build_command_enforces_isolation_and_resource_limits(sandbox_env: Sandb
     assert any("target=/data,readonly" in part for part in command)
     assert any("target=/output" in part and "readonly" not in part for part in command)
     assert command[-3:] == [SANDBOX_IMAGE, "python", "-"]
+
+
+def test_run_python_reports_missing_docker_or_image_as_unavailable(
+    sandbox_env: SandboxEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def exit_125(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        del args, kwargs
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=125,
+            stdout=b"",
+            stderr=b"Cannot connect to the Docker daemon",
+        )
+
+    monkeypatch.setattr(subprocess, "run", exit_125)
+    with pytest.raises(SandboxUnavailableError, match=SANDBOX_UNAVAILABLE_ANSWER):
+        sandbox_env.runner.run_python(sandbox_env.workspace_id, "print(1)")
+
+    def missing_docker(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(subprocess, "run", missing_docker)
+    with pytest.raises(SandboxUnavailableError, match=SANDBOX_UNAVAILABLE_ANSWER):
+        sandbox_env.runner.run_python(sandbox_env.workspace_id, "print(1)")
 
 
 def test_run_python_is_non_root_read_only_and_network_isolated(sandbox_env: SandboxEnv) -> None:

@@ -64,6 +64,7 @@ class ModelSelectableLLM(Protocol):
         temperature: float = 0.0,
         session_id: str | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse: ...
 
 
@@ -79,6 +80,7 @@ class PinnedModelLLM:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
         return self._client.chat(
             messages,
@@ -86,6 +88,7 @@ class PinnedModelLLM:
             temperature=temperature,
             session_id=session_id,
             model=self._model,
+            timeout_seconds=timeout_seconds,
         )
 
 

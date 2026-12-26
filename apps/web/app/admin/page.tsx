@@ -90,17 +90,17 @@ function MetricsGrid({
 
 export default function AdminPage() {
   const router = useRouter();
-  const { user, loading: authLoading } = useCurrentUser();
+  const { user, loading: authLoading, unauthorized } = useCurrentUser();
   const [dashboard, setDashboard] = useState<EvaluationDashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    if (!authLoading && !user) {
+    if (!authLoading && !user && unauthorized) {
       router.replace("/login");
     }
-  }, [authLoading, user, router]);
+  }, [authLoading, unauthorized, user, router]);
 
   useEffect(() => {
     if (!user?.is_admin) {
