@@ -161,6 +161,8 @@ class ConversationMessage(BaseModel):
     model: str | None = None
     verifier_passed: bool | None = None
     limit_reached: bool = False
+    feedback_rating: FeedbackRating | None = None
+    feedback_note: str | None = None
 
 
 class ConversationDetail(Conversation):

@@ -135,9 +135,7 @@ export function AuthForm({ onAuthenticated }: Props) {
             />
           </label>
           {mode === "signup" ? (
-            <p className="text-[11px] text-muted">
-              Mật khẩu cần ít nhất 8 ký tự.
-            </p>
+            <p className="text-xs text-muted">Mật khẩu cần ít nhất 8 ký tự.</p>
           ) : null}
           {error ? (
             <p

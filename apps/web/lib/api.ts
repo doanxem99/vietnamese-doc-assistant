@@ -89,6 +89,8 @@ export type ConversationMessage = {
   model?: string | null;
   verifier_passed?: boolean | null;
   limit_reached?: boolean;
+  feedback_rating?: 1 | -1 | null;
+  feedback_note?: string | null;
 };
 
 export type ConversationDetail = Conversation & {

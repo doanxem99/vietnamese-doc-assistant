@@ -106,7 +106,8 @@ _MESSAGE_SELECT_COLUMNS = (
     "COALESCE(r.total_seconds, 0.0) AS total_seconds, "
     "r.routing_decision, r.model, "
     "(r.verifier_result->>'passed')::boolean AS verifier_passed, "
-    "COALESCE((r.verifier_result->>'limit_reached')::boolean, false) AS limit_reached"
+    "COALESCE((r.verifier_result->>'limit_reached')::boolean, false) AS limit_reached, "
+    "f.rating AS feedback_rating, f.note AS feedback_note"
 )
 
 
@@ -331,6 +332,7 @@ def list_messages(
     rows = conn.execute(
         f"SELECT {_MESSAGE_SELECT_COLUMNS} FROM messages m "
         "LEFT JOIN run_logs r ON r.id = m.run_id "
+        "LEFT JOIN feedback f ON f.run_id = m.run_id "
         "WHERE m.workspace_id = %s AND m.conversation_id = %s "
         "ORDER BY m.created_at, m.id",
         (_as_uuid(workspace_id), _as_uuid(conversation_id)),

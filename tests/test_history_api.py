@@ -303,6 +303,75 @@ def test_followup_run_receives_saved_history_but_new_conversation_does_not(
         assert all(first_question != message.content for message in fresh_messages[1:])
 
 
+def test_conversation_history_returns_saved_feedback(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedLLM([])
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=tmp_path / "artifacts",
+    )
+    app = create_app(
+        settings,
+        llm=llm,
+        embedder=FixedEmbedder(),
+        sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
+    )
+    with TestClient(app) as client:
+        signup_user(client, email="feedback-history@example.com")
+        created = client.post("/workspaces", json={"name": "Feedback history"})
+        assert created.status_code == 201
+        workspace_id = created.json()["id"]
+        chunk_id = _seed_chunk(db_conn, UUID(workspace_id))
+        llm.responses.extend(
+            [
+                tool_response("search_documents", {"query": "doanh thu"}),
+                tool_response(
+                    "final_answer",
+                    {
+                        "answer": "Doanh thu năm 2026 là 3.136.217.000 đồng.",
+                        "citations": [str(chunk_id)],
+                        "artifacts": [],
+                    },
+                ),
+            ]
+        )
+        asked = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
+        )
+        assert asked.status_code == 200, asked.text
+        done = parse_sse(asked.text)[-1][1]
+        conversation_id = done["conversation_id"]
+        run_id = done["run_id"]
+
+        saved = client.post(
+            f"/workspaces/{workspace_id}/runs/{run_id}/feedback",
+            json={"rating": -1, "note": "Thiếu trang nguồn"},
+        )
+        assert saved.status_code == 200, saved.text
+        detail = client.get(f"/workspaces/{workspace_id}/conversations/{conversation_id}")
+        assert detail.status_code == 200
+        assistant = detail.json()["messages"][-1]
+        assert assistant["run_id"] == run_id
+        assert assistant["feedback_rating"] == -1
+        assert assistant["feedback_note"] == "Thiếu trang nguồn"
+
+        updated = client.post(
+            f"/workspaces/{workspace_id}/runs/{run_id}/feedback",
+            json={"rating": 1, "note": ""},
+        )
+        assert updated.status_code == 200, updated.text
+        detail_after = client.get(f"/workspaces/{workspace_id}/conversations/{conversation_id}")
+        assert detail_after.status_code == 200
+        assistant_after = detail_after.json()["messages"][-1]
+        assert assistant_after["feedback_rating"] == 1
+        assert assistant_after["feedback_note"] is None
+
+
 def test_unverified_answer_notice_in_history_and_exports(
     db_conn: psycopg.Connection[dict[str, Any]],
     tmp_path: Path,
