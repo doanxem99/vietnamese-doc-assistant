@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-import type { Citation } from "@/lib/api";
+import { isWordCitation, type Citation } from "@/lib/api";
 
 type Props = {
   citation: Citation | null;
@@ -78,10 +78,13 @@ export function CitationPanel({ citation, citationNumber, onClose }: Props) {
               {citation.file_name ?? "Không rõ tệp"}
             </p>
             <p className="mt-0.5 text-xs text-muted tabular-nums">
-              {citation.page_number
-                ? `Trang ${citation.page_number}`
-                : "Không có số trang"}
-              {citation.section ? ` · ${citation.section}` : ""}
+              {isWordCitation(citation)
+                ? citation.section?.trim() || "Không có tiêu đề mục"
+                : `${
+                    citation.page_number
+                      ? `Trang ${citation.page_number}`
+                      : "Không có số trang"
+                  }${citation.section ? ` · ${citation.section}` : ""}`}
             </p>
             <div className="mt-2 max-h-64 overflow-y-auto rounded-md bg-surface-muted p-2 text-xs leading-relaxed text-ink lg:max-h-[calc(100vh-16rem)]">
               {citation.text ?? "Không có nội dung trích dẫn."}

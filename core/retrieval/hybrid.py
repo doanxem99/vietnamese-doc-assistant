@@ -25,6 +25,7 @@ class RetrievedChunk(BaseModel):
     text: str
     score: float
     needs_ocr: bool = False
+    file_type: str | None = None
 
 
 def _as_uuid(value: UUID | str) -> UUID:
@@ -84,6 +85,7 @@ class HybridRetriever:
                 text=str(rows[chunk_id]["content"])[:MAX_PASSAGE_CHARS],
                 score=round(scores[chunk_id], 6),
                 needs_ocr=bool(rows[chunk_id]["needs_ocr"]),
+                file_type=rows[chunk_id].get("file_type"),
             )
             for chunk_id in ordered_ids[:limit]
         ]
@@ -103,7 +105,7 @@ class HybridRetriever:
         params.extend([vector_literal, limit])
         sql = f"""
             SELECT c.id AS chunk_id, c.file_id, f.original_name AS file_name,
-                   c.page_number, c.section, c.content, c.needs_ocr
+                   f.file_type, c.page_number, c.section, c.content, c.needs_ocr
             FROM chunks c
             JOIN files f ON f.id = c.file_id AND f.workspace_id = c.workspace_id
             WHERE {" AND ".join(conditions)}
@@ -131,7 +133,7 @@ class HybridRetriever:
         params.append(limit)
         sql = f"""
             SELECT c.id AS chunk_id, c.file_id, f.original_name AS file_name,
-                   c.page_number, c.section, c.content, c.needs_ocr,
+                   f.file_type, c.page_number, c.section, c.content, c.needs_ocr,
                    ts_rank_cd(to_tsvector('simple', c.content), plainto_tsquery('simple', %s))
                        AS keyword_score
             FROM chunks c
@@ -152,7 +154,7 @@ def get_chunk(
     row = conn.execute(
         """
         SELECT c.id AS chunk_id, c.file_id, f.original_name AS file_name,
-               c.page_number, c.section, c.content, c.needs_ocr
+               f.file_type, c.page_number, c.section, c.content, c.needs_ocr
         FROM chunks c
         JOIN files f ON f.id = c.file_id AND f.workspace_id = c.workspace_id
         WHERE c.workspace_id = %s AND c.id = %s
@@ -170,4 +172,5 @@ def get_chunk(
         text=str(row["content"]),
         score=0.0,
         needs_ocr=bool(row["needs_ocr"]),
+        file_type=row["file_type"],
     )

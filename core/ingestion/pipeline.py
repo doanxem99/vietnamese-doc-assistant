@@ -308,6 +308,9 @@ def process_ingestion_job(
             unreadable_pages = sum(1 for page in parsed.pages if page.needs_ocr)
             if unreadable_pages:
                 ocr_warning = f"{unreadable_pages} trang không đọc được văn bản."
+            if parsed.problems:
+                doc_warning = " ".join(parsed.problems)
+                ocr_warning = f"{ocr_warning} {doc_warning}".strip() if ocr_warning else doc_warning
             chunk_inputs = chunk_document(parsed)
         else:
             raise IngestionError(

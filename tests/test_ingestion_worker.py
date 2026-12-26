@@ -799,6 +799,60 @@ def test_isolated_job_timeout_marks_file_failed(
     assert stored.error_message == PERMANENT_TIMEOUT_MESSAGE
 
 
+def test_docx_numbering_problem_is_reported_on_ready_file(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    upload_dir: Path,
+    sample_files: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.ingestion import pipeline as pipeline_module
+    from core.ingestion.parsing import ParsedDocument, ParsedPage
+
+    problem = "Không hỗ trợ định dạng đánh số tự động: bullet."
+    monkeypatch.setattr(
+        pipeline_module,
+        "parse_document",
+        lambda path, file_type: ParsedDocument(
+            pages=[ParsedPage(page_number=1, text="Nội dung hợp đồng.", needs_ocr=False)],
+            problems=[problem],
+        ),
+    )
+    workspace = create_workspace(db_conn, "Docx problem workspace")
+    db_conn.commit()
+    storage = FileStorage(upload_dir)
+    file_id = uuid4()
+    content = (sample_files / "supplier_contract_viet_xanh.docx").read_bytes()
+    storage_path = storage.save(
+        workspace_id=workspace.id,
+        file_id=file_id,
+        extension=".docx",
+        content=content,
+    )
+    record = create_file(
+        db_conn,
+        file_id=file_id,
+        workspace_id=workspace.id,
+        original_name="problem.docx",
+        file_type="docx",
+        size_bytes=len(content),
+        storage_path=storage_path,
+    )
+    db_conn.commit()
+
+    outcome = process_ingestion_job(
+        db_conn,
+        job=IngestionJob(file_id=record.id, workspace_id=workspace.id),
+        storage=storage,
+        embedder=FakeEmbedder(),
+    )
+
+    assert outcome.status == "ready"
+    assert outcome.error == problem
+    stored = get_file(db_conn, workspace_id=workspace.id, file_id=record.id)
+    assert stored is not None
+    assert stored.error_message == problem
+
+
 def test_process_ingestion_job_missing_file_returns_failed(
     db_conn: psycopg.Connection[dict[str, Any]],
     upload_dir: Path,

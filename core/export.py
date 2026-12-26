@@ -55,15 +55,27 @@ class ExportMessage:
     limit_reached: bool = False
 
 
+def _is_word_citation(citation: dict[str, Any]) -> bool:
+    file_type = citation.get("file_type")
+    if isinstance(file_type, str) and file_type.casefold() == "docx":
+        return True
+    file_name = citation.get("file_name")
+    return isinstance(file_name, str) and file_name.casefold().endswith(".docx")
+
+
 def _citation_line(index: int, citation: dict[str, Any]) -> str:
     file_name = _clean_export_text(str(citation.get("file_name") or "Tệp không rõ"))
     parts = [f"[{index}] {file_name}"]
-    page_number = citation.get("page_number")
-    if page_number:
-        parts.append(f"trang {page_number}")
     section = citation.get("section")
-    if isinstance(section, str) and section.strip():
-        parts.append(_clean_export_text(section.strip()))
+    if _is_word_citation(citation):
+        if isinstance(section, str) and section.strip():
+            parts.append(_clean_export_text(section.strip()))
+    else:
+        page_number = citation.get("page_number")
+        if page_number:
+            parts.append(f"trang {page_number}")
+        if isinstance(section, str) and section.strip():
+            parts.append(_clean_export_text(section.strip()))
     header = " · ".join(parts)
     text = citation.get("text")
     if isinstance(text, str) and text.strip():
