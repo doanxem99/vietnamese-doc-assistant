@@ -20,7 +20,8 @@ services:
       web:
         condition: service_healthy
     networks:
-      - backend
+      backend:
+        ipv4_address: 172.30.0.10
 
   web:
     build:
@@ -69,6 +70,8 @@ services:
       ARTIFACT_ROOT: ${DATA_DIR:-/srv/vda/data}/artifacts
       SANDBOX_IMAGE: vda-sandbox:local
       SESSION_COOKIE_SECURE: "true"
+      SIGNUP_ENABLED: "false"
+      TRUSTED_PROXY_IPS: "172.30.0.10"
       CORS_ORIGINS: https://${DOMAIN:?Set DOMAIN in .env.prod}
       EVAL_REPORTS_DIR: /app/evals/reports
     volumes:
@@ -190,3 +193,6 @@ volumes:
 
 networks:
   backend:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

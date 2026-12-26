@@ -30,10 +30,18 @@ def test_production_compose_and_proxy_files_cover_required_services() -> None:
     assert "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}" in compose
     assert "${OPENCODE_API_KEY:?Set OPENCODE_API_KEY in .env.prod}" in compose
     assert "docker-cli" in api_dockerfile
+    assert "--proxy-headers" in api_dockerfile
+    assert "--forwarded-allow-ips=172.30.0.10" in api_dockerfile
+    assert "--forwarded-allow-ips=*" not in api_dockerfile
+    assert 'SIGNUP_ENABLED: "false"' in compose
+    assert 'TRUSTED_PROXY_IPS: "172.30.0.10"' in compose
+    assert "172.30.0.10" in compose
     assert "ARG NEXT_PUBLIC_API_URL" in web_dockerfile
 
     for route in ("/auth/*", "/workspaces/*", "/admin/*", "/health", "/docs"):
         assert route in caddy
+    assert "request_body" in caddy
+    assert "max_size 25MB" in caddy
     assert "reverse_proxy api:8000" in caddy
     assert "reverse_proxy web:3000" in caddy
 

@@ -13,12 +13,12 @@ Docker Compose runs:
 
 ## Data flow
 
-All API routes except `/health` and `/auth/signup`, `/auth/login`, `/auth/logout` require a valid `vda_session` cookie. Every workspace route resolves the workspace by `owner_user_id = current_user.id`; foreign workspaces return 404.
+All API routes except `/health`, `/docs*`, `/openapi.json`, `/auth/signup`, `/auth/login`, `/auth/logout` require a valid `vda_session` cookie. Guard middleware rejects missing/invalid sessions and oversized `Content-Length` before the request body is read. Every workspace route resolves the workspace by `owner_user_id = current_user.id`; foreign workspaces return 404.
 
-1. **Account**: `POST /auth/signup` or `/auth/login` validates an email and hashes the password with stdlib `scrypt`; a random session token is returned as an `HttpOnly`, `SameSite=Lax` cookie while only its SHA-256 hash is stored in `sessions`. Logout deletes the session row and clears the cookie.
+1. **Account**: `POST /auth/signup` is refused with 403 when `SIGNUP_ENABLED=false` (production default); operators create accounts with `python -m apps.api.accounts`. `POST /auth/signup` or `/auth/login` validates an email and hashes the password with stdlib `scrypt`; a random session token is returned as an `HttpOnly`, `SameSite=Lax` cookie while only its SHA-256 hash is stored in `sessions`. Logout deletes the session row and clears the cookie. Login/sign-up attempts are rate-limited per client IP in Redis; password reset via the operator CLI deletes all sessions for the user.
 2. **Upload**: authenticated `POST /workspaces/{id}/files` validates extension, 20 MB limit, and basic file signature; stores the file under a UUID path; inserts a `files` row; enqueues a Redis job.
 3. **Ingestion**: worker marks the file processing, parses PDF/DOCX with OCR fallback for image-only pages when Tesseract is available, or profiles XLSX/CSV, normalizes Vietnamese numbers/dates, chunks documents by section with page numbers, embeds chunks, and stores chunks/profile in one transaction. Failures roll back chunks and mark the file failed with a reason. Spreadsheet profiling detects problems such as mixed formats; clean CSVs are created only after explicit confirmation (`POST /workspaces/{id}/files/{file_id}/clean`) while the original upload stays unchanged.
-4. **Question**: authenticated `POST /workspaces/{id}/questions` creates or continues a conversation, saves the user message, streams SSE events, and saves the assistant message with citations, artifacts, and run id. The agent calls document tools and `run_python`, then `final_answer`.
+4. **Question**: authenticated `POST /workspaces/{id}/questions` validates a 4,000-character question, checks the daily per-user quota and running-question slots (2 per user, 20 total), creates or continues a conversation, saves the user message, streams SSE events, and saves the assistant message with citations, artifacts, and run id. Auth is checked on a short connection before streaming and only one database connection is held while streaming. The agent calls document tools and `run_python`, then `final_answer`.
 5. **Verification**: citations must exist in this run's search results; artifacts must be run ids from this run's `run_python`; numbers must appear in cited text or `run_python` output. One correction round is allowed.
 6. **Evidence**: SSE emits `answer_delta`, `citations`, `artifacts`, `done`, or `error`; `done` includes `conversation_id`. The frontend renders citations, collapsible code/chart panels, and saved conversation history by workspace.
 7. **Delete all**: `DELETE /auth/account` locks owned workspace ids, deletes the user row so cascades remove sessions, workspaces, files, chunks, conversations, messages, feedback, run logs, and traces, removes upload/artifact directories, and clears the cookie.
@@ -36,7 +36,7 @@ All API routes except `/health` and `/auth/signup`, `/auth/login`, `/auth/logout
 
 ## Retrieval
 
-Hybrid retrieval combines pgvector cosine similarity with PostgreSQL full-text search (`simple` config) using reciprocal rank fusion. Search results include chunk id, file id/name, page number, section, truncated text, score, and OCR flag. Search passages are truncated to 1,000 characters; `read_pages` returns full page text.
+Hybrid retrieval combines pgvector cosine similarity with PostgreSQL full-text search (`simple` config) using reciprocal rank fusion. Search results include chunk id, file id/name, page number, section, truncated text, score, and OCR flag. Search passages are capped at `MAX_CHUNK_CHARS` (1,200 characters); `read_pages` returns full page text capped at 12,000 characters per result with a continuation note.
 
 Tools: `list_files`, `search_documents`, `read_pages`, `describe_table`, `run_python`, `final_answer`. `search_documents` is capped at 2 calls per question run.
 
@@ -46,7 +46,7 @@ Hand-written tool-calling loop with temperature 0, at most 12 tool calls, 2 `sea
 
 ## Sandbox
 
-Each `run_python` call launches a fresh container with no network, read-only root, non-root uid 10001, read-only `/data` with original workspace filenames, writable `/output`, CPU/memory/pids limits, 30-second timeout, stdout truncation to 1,200 chars, and cleanup after completion or timeout. Both dev and production Compose mount the Docker socket and host-visible `DATA_DIR` at the same path so the API container can launch sandbox containers with readable workspace files.
+Each `run_python` call launches a fresh container with no network, read-only root, non-root uid 10001, read-only `/data` with original workspace filenames, writable `/output`, CPU/memory/pids limits, `--ulimit fsize=1048576:1048576`, `--log-driver none`, 30-second timeout, output streamed and stopped after ~1 MB combined stdout/stderr, stdout truncation to 4,000 chars, and cleanup after completion or timeout. Both dev and production Compose mount the Docker socket and host-visible `DATA_DIR` at the same path so the API container can launch sandbox containers with readable workspace files.
 
 ## Export
 
@@ -69,8 +69,8 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 
 ## Production deployment
 
-- `docker-compose.prod.yml` runs Caddy HTTPS termination on ports 80/443, web, API, worker, PostgreSQL, Redis on an internal network, and a daily `backup` service; no database/Redis host ports are published.
-- `infra/Caddyfile` routes `/auth/*`, `/workspaces/*`, `/admin/*`, `/health`, `/docs*`, and `/openapi.json` to the API and other paths to the web app for one `${DOMAIN}`; Caddy obtains automatic HTTPS certificates.
+- `docker-compose.prod.yml` runs Caddy HTTPS termination on ports 80/443, web, API, worker, PostgreSQL, Redis on an internal network with fixed `172.30.0.0/24` (Caddy `172.30.0.10`), and a daily `backup` service; no database/Redis host ports are published. Production API sets `SIGNUP_ENABLED=false`, so only the operator CLI creates accounts or resets passwords.
+- `infra/Caddyfile` routes `/auth/*`, `/workspaces/*`, `/admin/*`, `/health`, `/docs*`, and `/openapi.json` to the API and other paths to the web app for one `${DOMAIN}`; Caddy obtains automatic HTTPS certificates and enforces `request_body` max size 25 MB. Uvicorn runs with `--proxy-headers --forwarded-allow-ips=172.30.0.10`, trusting forwarded client IPs only from Caddy; the app's Redis rate limits then count clients separately. Caddy does not add rate limits itself.
 - `infra/Dockerfile.api.prod` installs Docker CLI; the API mounts `/var/run/docker.sock` and the absolute `DATA_DIR` at the same path as the host so sandbox bind mounts resolve. `infra/Dockerfile.web` accepts `NEXT_PUBLIC_API_URL` at build time.
 - `infra/backup.sh` writes daily custom-format PostgreSQL dumps to `BACKUP_DIR`, keeps `BACKUP_RETENTION_DAYS`, and documents `pg_restore`; see `docs/deployment.md` for prerequisites, verification, backup/restore, and rollback.
 - Cloud deployment was deferred by owner decision on 2026-12-24: no cloud resources were created, and live public URL, HTTPS certificate, and deployed backup checks remain unverified. Local-only acceptance and demo ran on `http://localhost:3000` after PR #82 wired the Docker sandbox into dev Compose.
@@ -78,7 +78,10 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 ## Security notes
 
 - Email/password authentication uses scrypt password hashes, hashed 7-day session tokens in PostgreSQL, `HttpOnly` + `SameSite=Lax` cookies, and `SESSION_COOKIE_SECURE=true` for HTTPS deployments. CORS allows only configured origins and credentials.
-- Email verification, password reset, and application-level login rate limiting are not implemented yet; production deployment (#27) should add proxy rate limits.
+- Email verification and self-service password reset by email are not implemented. Production Compose closes public sign-up (`SIGNUP_ENABLED=false`); operators create/reset accounts with `python -m apps.api.accounts` and password resets delete all sessions for that user.
+- Redis-backed limits: login and sign-up attempts per client IP (defaults 10 per 15 minutes and 10 per hour), daily questions per user (default 30 per UTC day), and running questions (2 per user, 20 total) return HTTP 429 with Vietnamese messages. Running-question slots use Redis ZSET entries with a 300-second TTL (`shortcut: killed API processes can hold slots until TTL prune`).
+- Request guard middleware validates the session cookie and rejects `Content-Length` above 25 MB before the body is read; upload endpoints still enforce the 20 MB upload limit. Question text is capped at 4,000 characters and `read_pages` at 12,000 characters with a continuation note.
+- The API keeps one database connection per running question (login is checked on a short connection before streaming). Caddy only serves TLS, routing, and the 25 MB `request_body` limit; app-level limits enforce all rate and concurrency quotas.
 - Legacy workspaces with `owner_user_id IS NULL` are hidden from all API users rather than migrated destructively.
 - File paths use generated UUIDs; artifact serving rejects symlinks and path escapes.
 - Uploads are limited to 20 MB and four extensions with basic signature checks.

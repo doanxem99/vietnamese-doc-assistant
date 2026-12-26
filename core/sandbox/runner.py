@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import contextlib
 import mimetypes
 import os
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 MAX_STDOUT_CHARS = 4000
+MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024
+SANDBOX_FSIZE_LIMIT = "1048576:1048576"
 DEFAULT_SANDBOX_IMAGE = "vda-sandbox:local"
 SANDBOX_UID = 10001
 # Group-writable only: the container runs as uid 10001 with the host process gid.
@@ -126,6 +132,10 @@ class SandboxRunner:
             self._memory_limit,
             "--memory-swap",
             self._memory_limit,
+            "--log-driver",
+            "none",
+            "--ulimit",
+            f"fsize={SANDBOX_FSIZE_LIMIT}",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m",
             "--mount",
@@ -213,37 +223,124 @@ class SandboxRunner:
         timed_out = False
         try:
             try:
-                completed = subprocess.run(
+                process = subprocess.Popen(
                     command,
-                    input=code.encode("utf-8"),
-                    capture_output=True,
-                    timeout=self._timeout_seconds,
-                    check=False,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                 )
-                stdout, stdout_truncated = _truncate_output(_decode(completed.stdout))
-                stderr = _decode(completed.stderr)
-                if len(stderr) > MAX_STDOUT_CHARS:
-                    stderr = stderr[-MAX_STDOUT_CHARS:]
-                exit_code = completed.returncode
-                if exit_code == 125:
-                    raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER)
-            except SandboxUnavailableError:
-                raise
             except OSError as exc:
                 raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER) from exc
-            except subprocess.TimeoutExpired as exc:
-                self._remove_container(container_name)
-                timed_out = True
-                stdout, stdout_truncated = _truncate_output(_decode(exc.stdout))
+
+            stdout_buffer = bytearray()
+            stderr_buffer = bytearray()
+            buffer_lock = threading.Lock()
+            limit_hit = threading.Event()
+            total_bytes = [0]
+
+            def read_stream(stream: Any, target: bytearray) -> None:
+                try:
+                    while True:
+                        chunk = stream.read(4096)
+                        if not chunk:
+                            return
+                        with buffer_lock:
+                            remaining = MAX_SANDBOX_OUTPUT_BYTES - total_bytes[0]
+                            if remaining > 0:
+                                piece = chunk[:remaining]
+                                target.extend(piece)
+                                total_bytes[0] += len(piece)
+                            if len(chunk) > max(0, remaining):
+                                limit_hit.set()
+                                return
+                except (OSError, ValueError):
+                    return
+
+            def write_stdin() -> None:
+                if process.stdin is None:
+                    return
+                try:
+                    process.stdin.write(code.encode("utf-8"))
+                    process.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    pass
+                finally:
+                    with contextlib.suppress(OSError):
+                        process.stdin.close()
+
+            stdout_thread = threading.Thread(
+                target=read_stream,
+                args=(process.stdout, stdout_buffer),
+                daemon=True,
+            )
+            stderr_thread = threading.Thread(
+                target=read_stream,
+                args=(process.stderr, stderr_buffer),
+                daemon=True,
+            )
+            stdin_thread = threading.Thread(target=write_stdin, daemon=True)
+            stdout_thread.start()
+            stderr_thread.start()
+            stdin_thread.start()
+
+            limit_stopped = False
+            deadline = time.monotonic() + self._timeout_seconds
+            while True:
+                if limit_hit.is_set():
+                    limit_stopped = True
+                    self._remove_container(container_name)
+                    if process.poll() is None:
+                        process.kill()
+                    break
+                remaining_time = deadline - time.monotonic()
+                if remaining_time <= 0:
+                    timed_out = True
+                    self._remove_container(container_name)
+                    if process.poll() is None:
+                        process.kill()
+                    break
+                try:
+                    process.wait(timeout=min(0.05, remaining_time))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+            if (timed_out or limit_stopped) and process.poll() is None:
+                process.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+            for thread in (stdout_thread, stderr_thread, stdin_thread):
+                thread.join(timeout=1)
+                if thread.is_alive():
+                    for stream in (process.stdout, process.stderr):
+                        if stream is not None:
+                            with contextlib.suppress(OSError):
+                                stream.close()
+                    thread.join(timeout=1)
+
+            raw_stdout = bytes(stdout_buffer)
+            raw_stderr = bytes(stderr_buffer)
+            if timed_out:
+                stdout, stdout_truncated = _truncate_output(_decode(raw_stdout))
                 timeout_message = "Thời gian thực thi vượt quá giới hạn."
-                raw_stderr = _decode(exc.stderr)
+                raw_error = _decode(raw_stderr)
                 max_prefix = max(0, MAX_STDOUT_CHARS - len(timeout_message) - 1)
                 stderr = (
-                    f"{raw_stderr[-max_prefix:] if max_prefix else ''}\n{timeout_message}".strip()
+                    f"{raw_error[-max_prefix:] if max_prefix else ''}\n{timeout_message}".strip()
                 )
                 if len(stderr) > MAX_STDOUT_CHARS:
                     stderr = stderr[-MAX_STDOUT_CHARS:]
                 exit_code = -1
+            else:
+                stdout, stdout_truncated = _truncate_output(_decode(raw_stdout))
+                if limit_stopped:
+                    stdout_truncated = True
+                stderr = _decode(raw_stderr)
+                if len(stderr) > MAX_STDOUT_CHARS:
+                    stderr = stderr[-MAX_STDOUT_CHARS:]
+                exit_code = process.returncode if process.returncode is not None else -1
+                if exit_code == 125:
+                    raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER)
 
             artifacts = self._collect_artifacts(workspace_id, run_id, artifact_dir)
             return RunPythonResult(

@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request
 from psycopg.rows import dict_row
 
 from apps.api.config import Settings
+from apps.api.limits import RateLimiter
 from core.auth import AUTH_REQUIRED_MESSAGE, SESSION_COOKIE_NAME, hash_session_token
 from core.llm import Embedder, LLMClient, OpenCodeGoClient, OpenCodeGoConfig
 from core.models import UserRecord
@@ -65,10 +66,18 @@ def get_queue(request: Request) -> JobQueue:
     return queue
 
 
+def get_rate_limiter(request: Request) -> RateLimiter:
+    limiter: RateLimiter = request.app.state.rate_limiter
+    return limiter
+
+
 def get_current_user(
     request: Request,
     db: Annotated[psycopg.Connection[Any], Depends(get_db)],
 ) -> UserRecord:
+    cached = getattr(request.state, "current_user", None)
+    if isinstance(cached, UserRecord):
+        return cached
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=401, detail=AUTH_REQUIRED_MESSAGE)

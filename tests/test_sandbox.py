@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -9,7 +11,9 @@ from uuid import UUID, uuid4
 import pytest
 
 from core.sandbox.runner import (
+    MAX_SANDBOX_OUTPUT_BYTES,
     MAX_STDOUT_CHARS,
+    SANDBOX_FSIZE_LIMIT,
     SANDBOX_UNAVAILABLE_ANSWER,
     SandboxRunner,
     SandboxUnavailableError,
@@ -73,6 +77,8 @@ def test_build_command_enforces_isolation_and_resource_limits(sandbox_env: Sandb
     assert command[command.index("--cpus") + 1] == "1.0"
     assert command[command.index("--memory") + 1] == "512m"
     assert command[command.index("--memory-swap") + 1] == "512m"
+    assert command[command.index("--log-driver") + 1] == "none"
+    assert command[command.index("--ulimit") + 1] == f"fsize={SANDBOX_FSIZE_LIMIT}"
     assert any("target=/data,readonly" in part for part in command)
     assert any("target=/output" in part and "readonly" not in part for part in command)
     assert command[-3:] == [SANDBOX_IMAGE, "python", "-"]
@@ -82,16 +88,24 @@ def test_run_python_reports_missing_docker_or_image_as_unavailable(
     sandbox_env: SandboxEnv,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def exit_125(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        del args, kwargs
-        return subprocess.CompletedProcess(
-            args=[],
-            returncode=125,
-            stdout=b"",
-            stderr=b"Cannot connect to the Docker daemon",
-        )
+    class Exited125:
+        def __init__(self) -> None:
+            self.returncode = 125
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"Cannot connect to the Docker daemon")
 
-    monkeypatch.setattr(subprocess, "run", exit_125)
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            return self.returncode
+
+        def poll(self) -> int:
+            return self.returncode
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Exited125())
     with pytest.raises(SandboxUnavailableError, match=SANDBOX_UNAVAILABLE_ANSWER):
         sandbox_env.runner.run_python(sandbox_env.workspace_id, "print(1)")
 
@@ -99,7 +113,7 @@ def test_run_python_reports_missing_docker_or_image_as_unavailable(
         del args, kwargs
         raise FileNotFoundError("docker")
 
-    monkeypatch.setattr(subprocess, "run", missing_docker)
+    monkeypatch.setattr(subprocess, "Popen", missing_docker)
     with pytest.raises(SandboxUnavailableError, match=SANDBOX_UNAVAILABLE_ANSWER):
         sandbox_env.runner.run_python(sandbox_env.workspace_id, "print(1)")
 
@@ -263,6 +277,34 @@ fig.savefig("/output/chart.png")
     saved_path = sandbox_env.artifact_root / str(sandbox_env.workspace_id) / artifact.path
     assert saved_path.is_file()
     assert saved_path.read_bytes().startswith(b"\x89PNG")
+
+
+def test_run_python_stops_container_after_output_limit(sandbox_env: SandboxEnv) -> None:
+    runner = SandboxRunner(
+        upload_dir=sandbox_env.upload_dir,
+        artifact_root=sandbox_env.artifact_root,
+        image=SANDBOX_IMAGE,
+        timeout_seconds=15.0,
+    )
+    code = """
+import sys
+import time
+chunk = "x" * 8192
+for _ in range(300):
+    sys.stdout.write(chunk)
+    sys.stdout.flush()
+time.sleep(10)
+"""
+    started = time.monotonic()
+    result = runner.run_python(sandbox_env.workspace_id, code)
+    elapsed = time.monotonic() - started
+
+    assert result.timed_out is False
+    assert result.stdout_truncated is True
+    assert len(result.stdout) <= MAX_STDOUT_CHARS
+    assert MAX_SANDBOX_OUTPUT_BYTES == 1024 * 1024
+    assert elapsed < 10.0
+    assert _sandbox_containers() == []
 
 
 def test_run_python_timeout_kills_and_removes_container(sandbox_env: SandboxEnv) -> None:
