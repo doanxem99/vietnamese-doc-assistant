@@ -7,12 +7,30 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import psycopg
+import pytest
 
-from core.agent.loop import LIMIT_ANSWER, SEARCH_LIMIT_NOTE, Agent, build_history_messages
+from core.agent.loop import (
+    LIMIT_ANSWER,
+    PROVIDER_FAILURE_ANSWER,
+    SEARCH_LIMIT_NOTE,
+    STATUS_SEARCHING,
+    STATUS_SYNTHESIZING,
+    STATUS_VERIFYING,
+    Agent,
+    AgentRunResult,
+    build_history_messages,
+)
 from core.agent.prompts import build_workspace_summary
 from core.agent.tools import ToolOutput
 from core.agent.verifier import REFUSAL_ANSWER
-from core.llm import ChatMessage, ChatResponse, TokenUsage, ToolCall, ToolDefinition
+from core.llm import (
+    ChatMessage,
+    ChatResponse,
+    LLMProviderError,
+    TokenUsage,
+    ToolCall,
+    ToolDefinition,
+)
 from core.models import ChunkInsert, ConversationMessage
 from core.repository import (
     create_file,
@@ -22,7 +40,11 @@ from core.repository import (
     set_file_status,
 )
 from core.retrieval.hybrid import RetrievedChunk
-from core.sandbox.runner import RunPythonResult
+from core.sandbox.runner import (
+    SANDBOX_UNAVAILABLE_ANSWER,
+    RunPythonResult,
+    SandboxUnavailableError,
+)
 
 
 class ScriptedLLM:
@@ -37,8 +59,9 @@ class ScriptedLLM:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
-        del session_id
+        del session_id, timeout_seconds
         self.calls.append((list(messages), list(tools) if tools else None, temperature))
         if not self.responses:
             raise AssertionError("ScriptedLLM ran out of responses")
@@ -57,8 +80,9 @@ class RepeatingLLM:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
-        del messages, tools, temperature, session_id
+        del messages, tools, temperature, session_id, timeout_seconds
         self.calls += 1
         return self.response
 
@@ -1095,6 +1119,276 @@ def test_agent_checker_rejects_number_only_from_history(
 
     assert result.verifier_passed is False
     assert any("500" in error for error in result.verifier_errors)
+
+
+def test_agent_passes_remaining_time_to_provider(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Timeout forwarding")
+    db_conn.commit()
+
+    class RecordingLLM:
+        def __init__(self) -> None:
+            self.timeouts: list[float | None] = []
+
+        def chat(
+            self,
+            messages: Any,
+            tools: Any = None,
+            *,
+            temperature: float = 0.0,
+            session_id: str | None = None,
+            timeout_seconds: float | None = None,
+        ) -> ChatResponse:
+            del messages, tools, temperature, session_id
+            self.timeouts.append(timeout_seconds)
+            return tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            )
+
+    llm = RecordingLLM()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]"))
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+        max_seconds=12.0,
+        clock=FakeClock(0.0),
+    ).run("Thời hạn là bao nhiêu?")
+
+    assert result.verifier_passed is True
+    assert llm.timeouts == [12.0]
+
+
+def test_agent_stream_yields_status_before_model_and_tool_calls(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Status stream")
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    db_conn.commit()
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("search_documents", {"query": "thời hạn thanh toán"}),
+            tool_response(
+                "final_answer",
+                {
+                    "answer": "Thời hạn thanh toán là 30 ngày [1].",
+                    "citations": [str(chunk.chunk_id)],
+                    "artifacts": [],
+                },
+            ),
+        ]
+    )
+    stream = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).stream("Thời hạn thanh toán là bao nhiêu ngày?")
+
+    assert next(stream) == STATUS_SEARCHING
+    assert llm.calls == []
+    assert toolkit.calls == []
+
+    assert next(stream) == STATUS_SEARCHING
+    assert len(llm.calls) == 1
+    assert toolkit.calls == []
+
+    assert next(stream) == STATUS_SYNTHESIZING
+    assert len(llm.calls) == 1
+    assert len(toolkit.calls) == 1
+
+    assert next(stream) == STATUS_VERIFYING
+    assert len(llm.calls) == 2
+
+    final = next(stream)
+    assert isinstance(final, AgentRunResult)
+    assert final.verifier_passed is True
+
+
+def test_agent_returns_malformed_tool_arguments_as_tool_error(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Malformed tool call")
+    db_conn.commit()
+    toolkit = FakeToolkit(lambda name, arguments: ToolOutput(content="[]", data=[]))
+    llm = ScriptedLLM(
+        [
+            ChatResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="call_bad",
+                        name="search_documents",
+                        arguments={},
+                        arguments_error="invalid JSON",
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+                finish_reason="tool_calls",
+            ),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).run("Tra cứu thời hạn")
+
+    assert result.verifier_passed is True
+    assert toolkit.calls == []
+    second_call_messages = llm.calls[1][0]
+    tool_messages = [message for message in second_call_messages if message.role == "tool"]
+    assert tool_messages
+    assert tool_messages[-1].content is not None
+    assert "tham số không hợp lệ" in tool_messages[-1].content
+    assert "invalid JSON" in tool_messages[-1].content
+
+
+def test_agent_stops_with_sandbox_message_on_exit_125(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Sandbox missing")
+    db_conn.commit()
+    result_data = RunPythonResult(
+        run_id=uuid4(),
+        stdout="",
+        stderr="Cannot connect to the Docker daemon",
+        exit_code=125,
+        timed_out=False,
+    )
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=result_data.model_dump_json(),
+            data=result_data,
+        )
+    )
+    llm = ScriptedLLM(
+        [
+            tool_response("run_python", {"code": "print(1)"}),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).run("Tính doanh thu")
+
+    assert result.answer == SANDBOX_UNAVAILABLE_ANSWER
+    assert result.verifier_passed is False
+    assert len(llm.calls) == 1
+
+
+def test_agent_stops_with_sandbox_message_when_runner_oserror(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Sandbox OSError")
+    db_conn.commit()
+
+    def handler(name: str, arguments: dict[str, Any]) -> ToolOutput:
+        raise SandboxUnavailableError(SANDBOX_UNAVAILABLE_ANSWER)
+
+    toolkit = FakeToolkit(handler)
+    llm = ScriptedLLM(
+        [
+            tool_response("run_python", {"code": "print(1)"}),
+            tool_response(
+                "final_answer",
+                {"answer": REFUSAL_ANSWER, "citations": [], "artifacts": []},
+            ),
+        ]
+    )
+
+    result = Agent(
+        llm=llm,
+        toolkit=toolkit,
+        conn=db_conn,
+        workspace_id=workspace.id,
+    ).run("Tính doanh thu")
+
+    assert result.answer == SANDBOX_UNAVAILABLE_ANSWER
+    assert len(llm.calls) == 1
+
+
+def test_provider_failure_finishes_run_log_and_keeps_traces(
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace = create_workspace(db_conn, "Provider failure")
+    chunk = make_chunk("Thời hạn thanh toán là 30 ngày.")
+    db_conn.commit()
+
+    class FailingLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(
+            self,
+            messages: Any,
+            tools: Any = None,
+            *,
+            temperature: float = 0.0,
+            session_id: str | None = None,
+            timeout_seconds: float | None = None,
+        ) -> ChatResponse:
+            del messages, tools, temperature, session_id, timeout_seconds
+            self.calls += 1
+            if self.calls == 1:
+                return tool_response("search_documents", {"query": "thời hạn"})
+            raise LLMProviderError("provider down")
+
+    toolkit = FakeToolkit(
+        lambda name, arguments: ToolOutput(
+            content=json.dumps([chunk.model_dump(mode="json")], ensure_ascii=False),
+            data=[chunk],
+        )
+    )
+    llm = FailingLLM()
+
+    with pytest.raises(LLMProviderError, match="provider down"):
+        Agent(
+            llm=llm,
+            toolkit=toolkit,
+            conn=db_conn,
+            workspace_id=workspace.id,
+        ).run("Thời hạn là bao nhiêu ngày?")
+
+    assert llm.calls == 2
+    run_row = db_conn.execute(
+        "SELECT final_answer, verifier_result FROM run_logs WHERE workspace_id = %s",
+        (workspace.id,),
+    ).fetchone()
+    assert run_row is not None
+    assert run_row["final_answer"] == PROVIDER_FAILURE_ANSWER
+    assert run_row["verifier_result"]["errors"] == ["provider_error"]
+    events = [
+        row["event_type"]
+        for row in db_conn.execute(
+            "SELECT event_type FROM agent_traces WHERE workspace_id = %s ORDER BY step_index",
+            (workspace.id,),
+        ).fetchall()
+    ]
+    assert "tool_call" in events
+    assert "provider_error" in events
 
 
 def test_run_python_blocks_after_four_failed_attempts(

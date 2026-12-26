@@ -9,16 +9,16 @@ import { useCurrentUser } from "@/lib/auth-client";
 
 export default function AccountPage() {
   const router = useRouter();
-  const { user, setUser, loading } = useCurrentUser();
+  const { user, setUser, loading, unauthorized } = useCurrentUser();
   const [busy, setBusy] = useState<"logout" | "delete" | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!loading && !user) {
+    if (!loading && !user && unauthorized) {
       router.replace("/login");
     }
-  }, [loading, user, router]);
+  }, [loading, unauthorized, user, router]);
 
   const handleLogout = async () => {
     if (busy) {

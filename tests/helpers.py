@@ -43,9 +43,10 @@ class ScriptedLLM:
         temperature: float = 0.0,
         session_id: str | None = None,
         model: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
         self.message_batches.append(list(messages))
-        del tools, temperature, session_id
+        del tools, temperature, session_id, timeout_seconds
         self.calls += 1
         self.models.append(model)
         return self.responses.pop(0)

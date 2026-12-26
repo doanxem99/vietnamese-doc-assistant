@@ -167,6 +167,8 @@ export type DonePayload = {
 };
 
 export type StreamHandlers = {
+  onConversation?: (conversationId: string) => void;
+  onStatus?: (message: string) => void;
   onDelta: (text: string) => void;
   onCitations: (citations: Citation[]) => void;
   onArtifacts: (artifacts: ArtifactRef[]) => void;
@@ -488,13 +490,24 @@ export async function askQuestionStream(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let doneReceived = false;
 
   const handleBlock = (block: string): void => {
     const parsed = parseSseBlock(block);
     if (!parsed) {
       return;
     }
-    if (parsed.event === "answer_delta") {
+    if (parsed.event === "conversation") {
+      const payload = parsed.data as { conversation_id?: string };
+      if (typeof payload.conversation_id === "string") {
+        handlers.onConversation?.(payload.conversation_id);
+      }
+    } else if (parsed.event === "status") {
+      const payload = parsed.data as { message?: string };
+      if (typeof payload.message === "string") {
+        handlers.onStatus?.(payload.message);
+      }
+    } else if (parsed.event === "answer_delta") {
       const payload = parsed.data as { text?: string };
       if (typeof payload.text === "string") {
         handlers.onDelta(payload.text);
@@ -506,9 +519,16 @@ export async function askQuestionStream(
       const payload = parsed.data as { artifacts?: ArtifactRef[] };
       handlers.onArtifacts(payload.artifacts ?? []);
     } else if (parsed.event === "done") {
+      doneReceived = true;
       handlers.onDone(parsed.data as DonePayload);
     } else if (parsed.event === "error") {
-      const payload = parsed.data as { message?: string };
+      const payload = parsed.data as {
+        message?: string;
+        conversation_id?: string;
+      };
+      if (typeof payload.conversation_id === "string") {
+        handlers.onConversation?.(payload.conversation_id);
+      }
       throw new Error(
         payload.message ?? "Không thể xử lý câu hỏi. Vui lòng thử lại.",
       );
@@ -532,6 +552,11 @@ export async function askQuestionStream(
     }
     if (buffer.trim()) {
       handleBlock(buffer);
+    }
+    if (!doneReceived) {
+      throw new Error(
+        "Kết nối bị gián đoạn trước khi câu trả lời hoàn tất. Vui lòng thử lại.",
+      );
     }
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {

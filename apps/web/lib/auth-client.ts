@@ -2,27 +2,33 @@
 
 import { useEffect, useState } from "react";
 
-import { getMe, type User } from "./api";
+import { ApiError, getMe, type User } from "./api";
 
 export function useCurrentUser() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const onUnauthorized = () => {
       setUser(null);
+      setUnauthorized(true);
     };
     window.addEventListener("vda:unauthorized", onUnauthorized);
     getMe()
       .then((current) => {
         if (!cancelled) {
           setUser(current);
+          setUnauthorized(false);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
-          setUser(null);
+          if (error instanceof ApiError && error.status === 401) {
+            setUser(null);
+            setUnauthorized(true);
+          }
         }
       })
       .finally(() => {
@@ -36,5 +42,5 @@ export function useCurrentUser() {
     };
   }, []);
 
-  return { user, setUser, loading };
+  return { user, setUser, loading, unauthorized };
 }

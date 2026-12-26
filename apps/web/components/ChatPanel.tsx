@@ -35,6 +35,8 @@ export type ChatMessage = {
   usage?: MessageUsage;
   feedbackRating?: 1 | -1;
   feedbackNote?: string | null;
+  status?: string;
+  retryQuestion?: string;
 };
 
 function formatTokens(value: number): string {
@@ -80,6 +82,8 @@ type Props = {
   onQuestionChange: (value: string) => void;
   onAsk: () => Promise<void>;
   asking: boolean;
+  onStop: () => void;
+  onRetryQuestion: (question: string) => void;
   onCitationSelect: (citation: Citation) => void;
   selectedCitationId: string | null;
   onFeedback: (runId: string, rating: 1 | -1, note: string) => Promise<void>;
@@ -525,6 +529,8 @@ export function ChatPanel({
   onQuestionChange,
   onAsk,
   asking,
+  onStop,
+  onRetryQuestion,
   onCitationSelect,
   selectedCitationId,
   onFeedback,
@@ -661,7 +667,8 @@ export function ChatPanel({
                   </p>
                 ) : message.pending && !message.content ? (
                   <p className="text-sm text-muted" role="status">
-                    Đang tìm trong tài liệu và tính toán...
+                    {message.status ??
+                      "Đang tìm trong tài liệu và tính toán..."}
                   </p>
                 ) : (
                   <>
@@ -689,7 +696,7 @@ export function ChatPanel({
                     )}
                     {message.pending ? (
                       <p className="mt-1 text-xs text-muted" role="status">
-                        Đang nhận câu trả lời...
+                        {message.status ?? "Đang nhận câu trả lời..."}
                       </p>
                     ) : null}
                     {message.citations.length > 0 ? (
@@ -723,6 +730,18 @@ export function ChatPanel({
                       >
                         {message.error}
                       </p>
+                    ) : null}
+                    {message.retryQuestion ? (
+                      <button
+                        type="button"
+                        className="mt-2 min-h-9 rounded-md border border-accent bg-accent-soft px-2.5 text-xs font-semibold text-accent-strong hover:bg-accent hover:text-on-accent disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={asking}
+                        onClick={() =>
+                          onRetryQuestion(message.retryQuestion ?? "")
+                        }
+                      >
+                        Gửi lại
+                      </button>
                     ) : null}
                     {isAdmin && message.usage ? (
                       <div
@@ -806,13 +825,23 @@ export function ChatPanel({
             placeholder="Nhập câu hỏi bằng tiếng Việt..."
             disabled={!workspaceSelected}
           />
-          <button
-            type="submit"
-            className="min-h-11 shrink-0 rounded-md bg-accent px-4 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!canSubmit}
-          >
-            {asking ? "Đang trả lời..." : "Gửi câu hỏi"}
-          </button>
+          {asking ? (
+            <button
+              type="button"
+              className="min-h-11 shrink-0 rounded-md border border-danger-ink/60 bg-surface px-4 text-sm font-semibold text-danger-ink hover:bg-danger-bg"
+              onClick={onStop}
+            >
+              Dừng
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="min-h-11 shrink-0 rounded-md bg-accent px-4 text-sm font-semibold text-on-accent hover:bg-accent-strong disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={!canSubmit}
+            >
+              Gửi câu hỏi
+            </button>
+          )}
         </div>
         {workspaceSelected && !filesReady ? (
           <p className="mt-1 text-xs text-warn-ink">

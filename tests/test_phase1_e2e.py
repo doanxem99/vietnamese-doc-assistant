@@ -39,8 +39,9 @@ class ScriptedLLM:
         *,
         temperature: float = 0.0,
         session_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> ChatResponse:
-        del messages, tools, temperature, session_id
+        del messages, tools, temperature, session_id, timeout_seconds
         return self.responses.pop(0)
 
 

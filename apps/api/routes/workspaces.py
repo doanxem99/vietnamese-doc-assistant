@@ -5,7 +5,7 @@ import logging
 import mimetypes
 import shutil
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Callable, Generator
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -25,6 +25,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import iterate_in_threadpool
 
 from apps.api.config import Settings
 from apps.api.dependencies import (
@@ -114,6 +115,8 @@ WORKSPACE_NOT_FOUND = "Không tìm thấy không gian làm việc"
 FILE_NOT_FOUND = "Không tìm thấy tệp"
 QUEUE_ERROR = "Không thể xếp hàng xử lý tệp"
 CONVERSATION_NOT_FOUND = "Không tìm thấy cuộc trò chuyện"
+CONVERSATION_BUSY = "Cuộc trò chuyện này đang trả lời câu hỏi khác."
+QUESTION_FAILURE_MESSAGE = "Không thể xử lý câu hỏi. Vui lòng thử lại."
 DEFAULT_CONVERSATION_TITLE = "Cuộc trò chuyện"
 EXPORT_NOT_READY_ERROR = "Chỉ có thể xuất tệp bảng tính đã sẵn sàng"
 EXPORT_FAILED_ERROR = "Không thể xuất bảng tính"
@@ -248,6 +251,20 @@ class FeedbackRequest(BaseModel):
 
 def _sse(event_name: str, data: dict[str, Any]) -> str:
     return f"event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def _stream_events_with_close(
+    events: Generator[str, None, None],
+    close: Callable[[], None],
+) -> AsyncGenerator[str, None]:
+    try:
+        async for chunk in iterate_in_threadpool(events):
+            yield chunk
+    finally:
+        try:
+            events.close()
+        finally:
+            close()
 
 
 def _chunk_answer(answer: str, size: int = 160) -> list[str]:
@@ -703,180 +720,223 @@ def ask_question_endpoint(
     current_user: CurrentUser,
 ) -> StreamingResponse:
     settings: Settings = request.app.state.settings
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-        if get_workspace_for_user(conn, workspace_id, current_user.id) is None:
+    run_conn = psycopg.connect(settings.database_url, row_factory=dict_row)
+    try:
+        if get_workspace_for_user(run_conn, workspace_id, current_user.id) is None:
             raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
-        if (
-            payload.conversation_id is not None
-            and get_conversation(
-                conn,
+        conversation_id: UUID
+        if payload.conversation_id is None:
+            conversation = create_conversation(
+                run_conn,
+                workspace_id=workspace_id,
+                title=_conversation_title(payload.question),
+            )
+            conversation_id = conversation.id
+        else:
+            existing_conversation = get_conversation(
+                run_conn,
                 workspace_id=workspace_id,
                 conversation_id=payload.conversation_id,
             )
-            is None
-        ):
-            raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+            if existing_conversation is None:
+                raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+            conversation_id = existing_conversation.id
+        lock_row = run_conn.execute(
+            "SELECT pg_try_advisory_lock(hashtext('question_run'), hashtext(%s)) AS locked",
+            (str(conversation_id),),
+        ).fetchone()
+        if lock_row is None or not lock_row["locked"]:
+            raise HTTPException(status_code=409, detail=CONVERSATION_BUSY)
+        run_conn.commit()
+    except Exception:
+        run_conn.close()
+        raise
 
-    llm = get_llm(request)
-    embedder = get_embedder(request)
-    sandbox_runner = get_sandbox_runner(request)
+    try:
+        llm = get_llm(request)
+        embedder = get_embedder(request)
+        sandbox_runner = get_sandbox_runner(request)
+    except Exception:
+        run_conn.close()
+        raise
     question = payload.question
 
-    def event_stream() -> Iterator[str]:
+    def event_stream() -> Generator[str, None, None]:
+        user_message_saved = False
+        assistant_message_saved = False
         try:
-            with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-                if get_workspace_for_user(conn, workspace_id, current_user.id) is None:
-                    yield _sse("error", {"message": WORKSPACE_NOT_FOUND})
-                    return
-                conversation_id: UUID
-                if payload.conversation_id is None:
-                    conversation = create_conversation(
-                        conn,
-                        workspace_id=workspace_id,
-                        title=_conversation_title(question),
-                    )
-                    conversation_id = conversation.id
+            yield _sse("conversation", {"conversation_id": str(conversation_id)})
+            recent_messages = (
+                list_recent_messages(
+                    run_conn,
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    limit=MAX_HISTORY_MESSAGES,
+                )
+                if payload.conversation_id is not None
+                else []
+            )
+            history = build_history_messages(recent_messages)
+            previous_question = next(
+                (message.content for message in reversed(history) if message.role == "user"),
+                None,
+            )
+            add_message(
+                run_conn,
+                conversation_id=conversation_id,
+                workspace_id=workspace_id,
+                role="user",
+                content=question,
+                citations=[],
+                artifacts=[],
+            )
+            run_conn.commit()
+            user_message_saved = True
+
+            toolkit = WorkspaceToolkit(
+                conn=run_conn,
+                workspace_id=workspace_id,
+                embedder=embedder,
+                sandbox_runner=sandbox_runner,
+            )
+            routed_llm, routing_decision = route_llm(
+                llm,
+                question,
+                previous_question=previous_question,
+            )
+            agent = Agent(
+                llm=routed_llm,
+                toolkit=toolkit,
+                conn=run_conn,
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                workspace_summary=build_workspace_summary(run_conn, workspace_id),
+                history=history,
+                routing_decision=routing_decision,
+            )
+            result: AgentRunResult | None = None
+            for event in agent.stream(question):
+                if isinstance(event, str):
+                    yield _sse("status", {"message": event})
                 else:
-                    existing_conversation = get_conversation(
-                        conn,
-                        workspace_id=workspace_id,
-                        conversation_id=payload.conversation_id,
-                    )
-                    if existing_conversation is None:
-                        yield _sse("error", {"message": CONVERSATION_NOT_FOUND})
-                        return
-                    conversation_id = existing_conversation.id
-                recent_messages = (
-                    list_recent_messages(
-                        conn,
-                        workspace_id=workspace_id,
-                        conversation_id=conversation_id,
-                        limit=MAX_HISTORY_MESSAGES,
-                    )
-                    if payload.conversation_id is not None
-                    else []
-                )
-                history = build_history_messages(recent_messages)
-                previous_question = next(
-                    (message.content for message in reversed(history) if message.role == "user"),
-                    None,
-                )
-                add_message(
-                    conn,
-                    conversation_id=conversation_id,
+                    result = event
+            if result is None:
+                raise RuntimeError("Agent stream ended without a result")
+            answer = result.answer
+            if result.refusal:
+                not_ready = [
+                    info
+                    for info in list_file_info(run_conn, workspace_id)
+                    if info.status != "ready"
+                ]
+                if not_ready:
+                    names = ", ".join(f"{info.name} ({info.status})" for info in not_ready)
+                    answer = f"{answer}\n\nTệp chưa sẵn sàng: {names}."
+            citations: list[dict[str, Any]] = []
+            for citation_id in result.citations:
+                chunk = get_chunk(
+                    run_conn,
                     workspace_id=workspace_id,
-                    role="user",
-                    content=question,
-                    citations=[],
-                    artifacts=[],
+                    chunk_id=citation_id,
                 )
-                conn.commit()
+                if chunk is None:
+                    citations.append(
+                        {
+                            "chunk_id": str(citation_id),
+                            "file_id": None,
+                            "file_name": None,
+                            "page_number": None,
+                            "section": None,
+                            "text": None,
+                        }
+                    )
+                else:
+                    citations.append(
+                        {
+                            "chunk_id": str(chunk.chunk_id),
+                            "file_id": str(chunk.file_id),
+                            "file_name": chunk.file_name,
+                            "page_number": chunk.page_number,
+                            "section": chunk.section,
+                            "text": chunk.text[:MAX_PASSAGE_CHARS],
+                        }
+                    )
+            artifact_payloads = _artifact_payloads(result, workspace_id)
+            add_message(
+                run_conn,
+                conversation_id=conversation_id,
+                workspace_id=workspace_id,
+                role="assistant",
+                content=answer,
+                citations=citations,
+                artifacts=artifact_payloads,
+                run_id=result.run_id,
+            )
+            run_conn.commit()
+            assistant_message_saved = True
+            for piece in _chunk_answer(answer):
+                yield _sse("answer_delta", {"text": piece})
 
-                toolkit = WorkspaceToolkit(
-                    conn=conn,
-                    workspace_id=workspace_id,
-                    embedder=embedder,
-                    sandbox_runner=sandbox_runner,
-                )
-                routed_llm, routing_decision = route_llm(
-                    llm,
-                    question,
-                    previous_question=previous_question,
-                )
-                agent = Agent(
-                    llm=routed_llm,
-                    toolkit=toolkit,
-                    conn=conn,
-                    workspace_id=workspace_id,
-                    conversation_id=conversation_id,
-                    workspace_summary=build_workspace_summary(conn, workspace_id),
-                    history=history,
-                    routing_decision=routing_decision,
-                )
-                result = agent.run(question)
-                answer = result.answer
-                if result.refusal:
-                    not_ready = [
-                        info
-                        for info in list_file_info(conn, workspace_id)
-                        if info.status != "ready"
-                    ]
-                    if not_ready:
-                        names = ", ".join(f"{info.name} ({info.status})" for info in not_ready)
-                        answer = f"{answer}\n\nTệp chưa sẵn sàng: {names}."
-                citations: list[dict[str, Any]] = []
-                for citation_id in result.citations:
-                    chunk = get_chunk(
-                        conn,
-                        workspace_id=workspace_id,
-                        chunk_id=citation_id,
-                    )
-                    if chunk is None:
-                        citations.append(
-                            {
-                                "chunk_id": str(citation_id),
-                                "file_id": None,
-                                "file_name": None,
-                                "page_number": None,
-                                "section": None,
-                                "text": None,
-                            }
-                        )
-                    else:
-                        citations.append(
-                            {
-                                "chunk_id": str(chunk.chunk_id),
-                                "file_id": str(chunk.file_id),
-                                "file_name": chunk.file_name,
-                                "page_number": chunk.page_number,
-                                "section": chunk.section,
-                                "text": chunk.text[:MAX_PASSAGE_CHARS],
-                            }
-                        )
-                artifact_payloads = _artifact_payloads(result, workspace_id)
-                add_message(
-                    conn,
-                    conversation_id=conversation_id,
-                    workspace_id=workspace_id,
-                    role="assistant",
-                    content=answer,
-                    citations=citations,
-                    artifacts=artifact_payloads,
-                    run_id=result.run_id,
-                )
-                conn.commit()
-                for piece in _chunk_answer(answer):
-                    yield _sse("answer_delta", {"text": piece})
-
-                yield _sse("citations", {"citations": citations})
-                yield _sse("artifacts", {"artifacts": artifact_payloads})
-                yield _sse(
-                    "done",
-                    {
-                        "run_id": str(result.run_id),
-                        "conversation_id": str(conversation_id),
-                        "answer": answer,
-                        "verifier_passed": result.verifier_passed,
-                        "verifier_errors": result.verifier_errors,
-                        "limit_reached": result.limit_reached,
-                        "refusal": result.refusal,
-                        "total_tokens": result.total_tokens,
-                        "cost_usd": result.cost_usd,
-                        "total_seconds": result.total_seconds,
-                        "model": result.routing_decision.model
-                        if result.routing_decision is not None
-                        else None,
-                        "routing_decision": result.routing_decision.model_dump(mode="json")
-                        if result.routing_decision is not None
-                        else None,
-                    },
-                )
+            yield _sse("citations", {"citations": citations})
+            yield _sse("artifacts", {"artifacts": artifact_payloads})
+            yield _sse(
+                "done",
+                {
+                    "run_id": str(result.run_id),
+                    "conversation_id": str(conversation_id),
+                    "answer": answer,
+                    "verifier_passed": result.verifier_passed,
+                    "verifier_errors": result.verifier_errors,
+                    "limit_reached": result.limit_reached,
+                    "refusal": result.refusal,
+                    "total_tokens": result.total_tokens,
+                    "cost_usd": result.cost_usd,
+                    "total_seconds": result.total_seconds,
+                    "model": result.routing_decision.model
+                    if result.routing_decision is not None
+                    else None,
+                    "routing_decision": result.routing_decision.model_dump(mode="json")
+                    if result.routing_decision is not None
+                    else None,
+                },
+            )
         except Exception:
             logger.exception("Question stream failed for workspace %s", workspace_id)
-            yield _sse("error", {"message": "Không thể xử lý câu hỏi. Vui lòng thử lại."})
+            if user_message_saved and not assistant_message_saved:
+                try:
+                    run_conn.rollback()
+                    add_message(
+                        run_conn,
+                        conversation_id=conversation_id,
+                        workspace_id=workspace_id,
+                        role="assistant",
+                        content=QUESTION_FAILURE_MESSAGE,
+                        citations=[],
+                        artifacts=[],
+                    )
+                    run_conn.commit()
+                except Exception:
+                    run_conn.rollback()
+                    logger.exception(
+                        "Failed to save question failure message for workspace %s",
+                        workspace_id,
+                    )
+            yield _sse(
+                "error",
+                {
+                    "message": QUESTION_FAILURE_MESSAGE,
+                    "conversation_id": str(conversation_id),
+                },
+            )
+        finally:
+            close_run_connection()
+
+    def close_run_connection() -> None:
+        if not getattr(run_conn, "closed", False):
+            run_conn.close()
 
     return StreamingResponse(
-        event_stream(),
+        _stream_events_with_close(event_stream(), close_run_connection),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

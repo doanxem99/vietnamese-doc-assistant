@@ -132,7 +132,7 @@ function toChatMessage(message: ConversationMessage): ChatMessage {
 
 export default function HomePage() {
   const router = useRouter();
-  const { user, loading: authLoading } = useCurrentUser();
+  const { user, loading: authLoading, unauthorized } = useCurrentUser();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
@@ -170,15 +170,28 @@ export default function HomePage() {
   const selectedWorkspaceIdRef = useRef<string | null>(null);
   const conversationRequestRef = useRef(0);
   const askAbortRef = useRef<AbortController | null>(null);
+  const activeAssistantIdRef = useRef<string | null>(null);
 
   const setSelectedWorkspace = useCallback((workspaceId: string | null) => {
     selectedWorkspaceIdRef.current = workspaceId;
     setSelectedWorkspaceId(workspaceId);
+    setSelectedCitation(null);
+    setSelectedCitationNumber(null);
+    if (workspaceId) {
+      setFilesLoading(true);
+      setConversationsLoading(true);
+    } else {
+      setFiles([]);
+      setConversations([]);
+      setFilesLoading(false);
+      setConversationsLoading(false);
+    }
   }, []);
 
   const abortActiveAnswer = useCallback(() => {
     const controller = askAbortRef.current;
     askAbortRef.current = null;
+    activeAssistantIdRef.current = null;
     if (controller) {
       controller.abort();
     }
@@ -214,10 +227,10 @@ export default function HomePage() {
   );
 
   useEffect(() => {
-    if (!authLoading && !user) {
+    if (!authLoading && !user && unauthorized) {
       router.replace("/login");
     }
-  }, [authLoading, user, router]);
+  }, [authLoading, unauthorized, user, router]);
 
   useEffect(() => {
     return () => {
@@ -232,8 +245,6 @@ export default function HomePage() {
         cancelled = true;
       };
     }
-    setSelectionInitialized(false);
-    setWorkspacesLoading(true);
     listWorkspaces()
       .then((items) => {
         if (cancelled) {
@@ -302,14 +313,9 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!selectedWorkspaceId) {
-      setFiles([]);
-      setConversations([]);
       return;
     }
     let cancelled = false;
-    setFilesLoading(true);
-    setSelectedCitation(null);
-    setSelectedCitationNumber(null);
     listFiles(selectedWorkspaceId)
       .then((items) => {
         if (
@@ -356,12 +362,9 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!selectedWorkspaceId) {
-      setConversations([]);
-      setConversationsLoading(false);
       return;
     }
     let cancelled = false;
-    setConversationsLoading(true);
     listConversations(selectedWorkspaceId)
       .then((items) => {
         if (
@@ -737,18 +740,19 @@ export default function HomePage() {
     setMobileSidebarOpen(false);
   };
 
-  const handleAsk = async () => {
-    const trimmed = question.trim();
+  const askQuestion = async (questionOverride?: string) => {
+    const trimmed = (questionOverride ?? question).trim();
     const workspaceId = selectedWorkspaceIdRef.current;
     if (!workspaceId || asking || !trimmed) {
       return;
     }
     const controller = new AbortController();
     askAbortRef.current = controller;
+    const assistantId = makeId();
+    activeAssistantIdRef.current = assistantId;
     const isActive = () =>
       !controller.signal.aborted &&
       selectedWorkspaceIdRef.current === workspaceId;
-    const assistantId = makeId();
     const userMessage: ChatMessage = {
       id: makeId(),
       role: "user",
@@ -774,6 +778,21 @@ export default function HomePage() {
         workspaceId,
         trimmed,
         {
+          onConversation: (conversationId) => {
+            if (!isActive()) {
+              return;
+            }
+            setSelectedConversationId(conversationId);
+          },
+          onStatus: (status) => {
+            if (!isActive()) {
+              return;
+            }
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              status,
+            }));
+          },
           onDelta: (text) => {
             if (!isActive()) {
               return;
@@ -810,6 +829,8 @@ export default function HomePage() {
               content: payload.answer || message.content,
               runId: payload.run_id,
               pending: false,
+              status: undefined,
+              retryQuestion: undefined,
               refusal: payload.refusal,
               verifierPassed: payload.verifier_passed,
               limitReached: payload.limit_reached,
@@ -829,22 +850,65 @@ export default function HomePage() {
       );
       await refreshConversations(workspaceId);
     } catch (error: unknown) {
+      if (error instanceof ApiError && error.status === 401) {
+        return;
+      }
       if (isActive()) {
+        const failureText = errorMessage(
+          error,
+          "Không thể xử lý câu hỏi. Vui lòng thử lại.",
+        );
         updateAssistant(assistantId, (message) => ({
           ...message,
+          content: message.content || failureText,
           pending: false,
-          error: errorMessage(
-            error,
-            "Không nhận được câu trả lời. Vui lòng thử lại.",
-          ),
+          status: undefined,
+          error: message.content ? failureText : null,
+          retryQuestion: trimmed,
         }));
+        if (selectedWorkspaceIdRef.current === workspaceId) {
+          setQuestion(trimmed);
+        }
         await refreshConversations(workspaceId);
       }
     } finally {
       if (askAbortRef.current === controller) {
         askAbortRef.current = null;
+        activeAssistantIdRef.current = null;
         setAsking(false);
       }
+    }
+  };
+
+  const handleAsk = async () => {
+    await askQuestion();
+  };
+
+  const handleRetryQuestion = (questionText: string) => {
+    setQuestion(questionText);
+    void askQuestion(questionText);
+  };
+
+  const handleStop = () => {
+    const controller = askAbortRef.current;
+    const assistantId = activeAssistantIdRef.current;
+    askAbortRef.current = null;
+    activeAssistantIdRef.current = null;
+    if (controller) {
+      controller.abort();
+    }
+    setAsking(false);
+    if (assistantId) {
+      updateAssistant(assistantId, (message) => ({
+        ...message,
+        pending: false,
+        status: undefined,
+        content: message.content || "Đã dừng trả lời.",
+      }));
+    }
+    const workspaceId = selectedWorkspaceIdRef.current;
+    if (workspaceId) {
+      void refreshConversations(workspaceId);
     }
   };
 
@@ -969,6 +1033,8 @@ export default function HomePage() {
           onQuestionChange={setQuestion}
           onAsk={handleAsk}
           asking={asking}
+          onStop={handleStop}
+          onRetryQuestion={handleRetryQuestion}
           onCitationSelect={handleCitationSelect}
           selectedCitationId={selectedCitation?.chunk_id ?? null}
           onFeedback={handleFeedback}
