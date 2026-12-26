@@ -1,3 +1,4 @@
+# Changing EMBEDDING_MODEL changes the vector space; re-upload all files so chunks are re-embedded.
 from __future__ import annotations
 
 from collections import defaultdict

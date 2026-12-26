@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Conversation, FileRecord, Workspace } from "@/lib/api";
 
@@ -52,6 +52,58 @@ const STATUS_CLASS: Record<FileRecord["status"], string> = {
   failed: "bg-danger-bg text-danger-ink",
 };
 
+const CLEANING_DISMISSED_STORAGE_KEY = "vda:dismissed-cleaning-files";
+
+function subscribeDismissedCleaning(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") {
+    return () => undefined;
+  }
+  window.addEventListener("storage", onStoreChange);
+  return () => window.removeEventListener("storage", onStoreChange);
+}
+
+function getDismissedCleaningSnapshot(): string {
+  try {
+    return window.localStorage.getItem(CLEANING_DISMISSED_STORAGE_KEY) ?? "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+function parseDismissedCleaning(snapshot: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(snapshot);
+    if (!Array.isArray(parsed)) {
+      return new Set();
+    }
+    return new Set(
+      parsed.filter((value): value is string => typeof value === "string"),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function sortFiles(files: FileRecord[]): FileRecord[] {
+  return [...files].sort((left, right) => {
+    const leftFailed = left.status === "failed" ? 0 : 1;
+    const rightFailed = right.status === "failed" ? 0 : 1;
+    if (leftFailed !== rightFailed) {
+      return leftFailed - rightFailed;
+    }
+    const leftTime = Date.parse(left.created_at);
+    const rightTime = Date.parse(right.created_at);
+    if (
+      Number.isFinite(leftTime) &&
+      Number.isFinite(rightTime) &&
+      leftTime !== rightTime
+    ) {
+      return rightTime - leftTime;
+    }
+    return left.original_name.localeCompare(right.original_name, "vi");
+  });
+}
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes} B`;
@@ -95,9 +147,18 @@ export function WorkspaceSidebar({
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [dismissedCleaningIds, setDismissedCleaningIds] = useState<Set<string>>(
+  const [locallyDismissed, setLocallyDismissed] = useState<Set<string>>(
     () => new Set(),
   );
+  const storedDismissed = useSyncExternalStore(
+    subscribeDismissedCleaning,
+    getDismissedCleaningSnapshot,
+    () => "[]",
+  );
+  const dismissedCleaningIds = new Set([
+    ...parseDismissedCleaning(storedDismissed),
+    ...locallyDismissed,
+  ]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const asideRef = useRef<HTMLElement>(null);
 
@@ -108,11 +169,23 @@ export function WorkspaceSidebar({
   }, [openOnMobile]);
 
   const dismissCleaning = (fileId: string) => {
-    setDismissedCleaningIds((current) => {
+    setLocallyDismissed((current) => {
       const next = new Set(current);
       next.add(fileId);
       return next;
     });
+    try {
+      const stored = parseDismissedCleaning(
+        window.localStorage.getItem(CLEANING_DISMISSED_STORAGE_KEY) ?? "[]",
+      );
+      stored.add(fileId);
+      window.localStorage.setItem(
+        CLEANING_DISMISSED_STORAGE_KEY,
+        JSON.stringify([...stored]),
+      );
+    } catch {
+      // Ignore unavailable local storage.
+    }
   };
 
   const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -130,6 +203,8 @@ export function WorkspaceSidebar({
       setCreating(false);
     }
   };
+
+  const orderedFiles = sortFiles(files);
 
   return (
     <aside
@@ -164,7 +239,7 @@ export function WorkspaceSidebar({
             <label className="block text-xs font-medium text-muted">
               Chọn không gian
               <select
-                className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+                className="mt-1 min-h-11 w-full rounded-md border border-line-strong bg-surface px-2 text-sm text-ink"
                 value={selectedWorkspaceId ?? ""}
                 onChange={(event) => onSelectWorkspace(event.target.value)}
               >
@@ -209,7 +284,7 @@ export function WorkspaceSidebar({
             <label className="block text-xs font-medium text-muted">
               Tên không gian mới
               <input
-                className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+                className="mt-1 min-h-11 w-full rounded-md border border-line-strong bg-surface px-2 text-sm text-ink"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="Ví dụ: Cửa hàng Minh An"
@@ -253,6 +328,7 @@ export function WorkspaceSidebar({
             type="file"
             multiple
             accept=".pdf,.docx,.xlsx,.csv"
+            tabIndex={-1}
             className="sr-only"
             disabled={!selectedWorkspaceId || uploadBusy}
             onChange={(event) => {
@@ -316,11 +392,14 @@ export function WorkspaceSidebar({
             </p>
           ) : (
             <ul className="divide-y divide-line">
-              {files.map((file) => (
+              {orderedFiles.map((file) => (
                 <li key={file.id} className="py-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-ink">
+                      <p
+                        title={file.original_name}
+                        className="line-clamp-2 break-words text-xs font-medium text-ink [overflow-wrap:anywhere]"
+                      >
                         {file.original_name}
                       </p>
                       <p className="mt-0.5 text-xs text-muted tabular-nums">

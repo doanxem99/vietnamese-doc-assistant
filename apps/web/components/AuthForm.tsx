@@ -116,7 +116,7 @@ export function AuthForm({ onAuthenticated }: Props) {
               onChange={(event) => setEmail(event.target.value)}
               placeholder="ten@doanhnghiep.vn"
               disabled={pending}
-              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-3 text-sm text-ink placeholder:text-muted disabled:opacity-50"
+              className="mt-1 min-h-11 w-full rounded-md border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-muted disabled:opacity-50"
             />
           </label>
           <label className="block text-xs font-medium text-muted">
@@ -131,7 +131,7 @@ export function AuthForm({ onAuthenticated }: Props) {
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               disabled={pending}
-              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-3 text-sm text-ink disabled:opacity-50"
+              className="mt-1 min-h-11 w-full rounded-md border border-line-strong bg-surface px-3 text-sm text-ink disabled:opacity-50"
             />
           </label>
           {mode === "signup" ? (

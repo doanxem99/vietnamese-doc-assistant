@@ -42,6 +42,30 @@ def test_parse_pdf_extracts_text_and_tables_and_marks_scanned_pages(docs_dir: Pa
     assert invoice.pages[0].text == ""
 
 
+def test_parse_pdf_warns_about_legacy_old_fonts(tmp_path: Path) -> None:
+    import pymupdf
+
+    from core.ingestion.parsing import LEGACY_FONT_PROBLEM
+
+    font_path = Path(__file__).resolve().parents[1] / "evals" / "data" / "fonts" / "DejaVuSans.ttf"
+    path = tmp_path / "old-font.pdf"
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
+    page = document.new_page()
+    page.insert_text(
+        (72, 72),
+        "Old font sample",
+        fontname=".VnTime",
+        fontfile=str(font_path),
+    )
+    document.save(path)  # type: ignore[no-untyped-call]
+    document.close()  # type: ignore[no-untyped-call]
+
+    parsed = parse_pdf(path)
+
+    assert parsed.pages[0].text == "Old font sample"
+    assert LEGACY_FONT_PROBLEM in parsed.problems
+
+
 def _add_numbering(
     document: Any,
     *,

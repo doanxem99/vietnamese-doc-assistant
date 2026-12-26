@@ -121,7 +121,7 @@ export function AnswerFeedback({
               placeholder="Điều gì còn thiếu hoặc chưa đúng?"
               maxLength={2000}
               disabled={pending}
-              className="mt-1 min-h-9 w-full rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink placeholder:text-muted disabled:opacity-50"
+              className="mt-1 min-h-9 w-full rounded-md border border-line-strong bg-surface px-2 py-1 text-xs text-ink placeholder:text-muted disabled:opacity-50"
             />
           </label>
           <button

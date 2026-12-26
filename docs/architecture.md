@@ -53,12 +53,17 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 - `GET /workspaces/{workspace_id}/conversations/{conversation_id}/export/{docx|pdf}` generates an attachment containing the conversation title, questions/answers, numbered citations (file, page, section, passage), and embedded image artifacts (charts) resolved from the workspace/run artifact directory.
 - `GET /workspaces/{workspace_id}/files/{file_id}/export.xlsx` converts a ready `xlsx` or `csv` file into an XLSX workbook (all sheets preserved for XLSX).
 - DOCX uses `python-docx`; PDF uses PyMuPDF with bundled DejaVu fonts for Vietnamese; XLSX uses pandas/openpyxl. All routes require the authenticated workspace owner. Artifact lookups reject symlinks and path escapes.
+- `shortcut: large exports and spreadsheet cleaning still render synchronously in the API process; moving them to the worker needs an async job/status API and UI polling, deferred from the small polish PR.`
 
 ## Cost and routing
 
 - Each question is classified deterministically before the agent loop: simple lookup/refusal questions use `CHEAP_LLM_MODEL` (default `hy4-flash`), while calculation/mixed/complex questions use `LLM_MODEL` (default `deepseek-v4.1-flash`). Scoring gives +2 for calculation/mixed keywords, +2 for math symbols, +1 for questions longer than 18 tokens, and +1 for multiple question marks; score >= 2 routes to the strong model.
 - The routing decision (`difficulty`, `model`, `reason`, `score`, `signals`) is stored with the run in `run_logs.routing_decision`; selected model is stored in `run_logs.model`. Token count, provider cost, and elapsed seconds are summed across all model calls/retries and stored on the run log.
 - SSE `done` includes `total_tokens`, `cost_usd`, `total_seconds`, `model`, and `routing_decision`; conversation history joins `run_logs` so reloaded answers keep those values. The chat panel shows a compact usage line (`token`, `USD`, `giây`, routing label) under each completed assistant answer.
+
+- `evals/run.py` defaults `--output-dir` to a timestamped folder under `evals/reports` (`provider-split-timestamp`) so each run appears as its own admin dashboard entry; explicit `--output-dir` writes directly there. `core/evaluation_reports.summarize_evaluation_runs` leaves `provider=fake` runs out of averages while still listing them.
+- `core/retrieval/hybrid.py` documents that changing `EMBEDDING_MODEL` changes the vector space and requires re-uploading all files.
+- `core/ingestion/parsing.py` warns in `ParsedDocument.problems` (and ready-file `error_message`) when PDF fonts match legacy `.Vn...` or `VNI-...` naming whose imported text may be garbled.
 
 ## Admin evaluation dashboard
 

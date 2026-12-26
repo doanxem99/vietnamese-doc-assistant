@@ -12,6 +12,21 @@ type Props = {
   onNewConversation: () => void;
 };
 
+function formatConversationTimestamp(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
 export function ConversationHistory({
   conversations,
   loading,
@@ -51,21 +66,31 @@ export function ConversationHistory({
         <ul className="mt-2 space-y-1">
           {conversations.map((conversation) => {
             const selected = selectedConversationId === conversation.id;
+            const timestamp = formatConversationTimestamp(
+              conversation.created_at,
+            );
             return (
-              <li key={conversation.id} className="flex items-center gap-1">
+              <li key={conversation.id} className="flex items-start gap-1">
                 <button
                   type="button"
                   title={conversation.title}
                   aria-current={selected ? "true" : undefined}
                   disabled={disabled}
                   onClick={() => onSelectConversation(conversation.id)}
-                  className={`min-h-9 min-w-0 flex-1 truncate rounded-md px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`min-h-9 min-w-0 flex-1 rounded-md px-2 py-1 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
                     selected
                       ? "bg-accent-soft font-semibold text-accent-strong"
                       : "text-ink hover:bg-surface-muted"
                   }`}
                 >
-                  {conversation.title}
+                  <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">
+                    {conversation.title}
+                  </span>
+                  {timestamp ? (
+                    <span className="mt-0.5 block text-[11px] font-normal text-muted tabular-nums">
+                      {timestamp}
+                    </span>
+                  ) : null}
                 </button>
                 <button
                   type="button"
