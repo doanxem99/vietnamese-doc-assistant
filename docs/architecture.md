@@ -98,4 +98,6 @@ Each `run_python` call launches a fresh container with no network, read-only roo
 
 ## Evaluation
 
-`evals/run.py` grades answers deterministically: numbers within 0.5%, mixed-answer role keywords, and exact refusal. It reports accuracy, citation correctness, refusal accuracy, stability, tokens, and median latency. CI runs a deterministic 10-question fake-provider smoke evaluation without an API key.
+`evals/run.py` grades answers deterministically: numbers within 0.5%, mixed-answer role keywords, and exact refusal. It reports accuracy, citation correctness, refusal accuracy, stability, tokens, and median latency. CI runs a deterministic 10-question fake-provider smoke evaluation without an API key. Default outputs create timestamped run folders under `evals/reports`; `fake` runs remain listed but are excluded from dashboard averages. The real runner passes the default OCR engine to ingestion and runs inside the worker container so scanned invoices are searchable.
+
+Latest paid verification (2026-12-26, commit `bf692a2`, owner-approved): dev 45 questions × 3 runs 97.8% accuracy, 100.0% citation correctness, 100.0% refusal, 93.3% stability, 15,990.5 tokens/question, 15.06s median; test 15 questions × 1 run 100.0% accuracy, 100.0% citation correctness, 100.0% refusal, 14,687.8 tokens/question, 11.78s median. The evaluation set has no messy files, no follow-up questions, and only three customer contracts; tests from Tasks 2 (#85), 7 (#90), and 12 (#95) cover those gaps. The five scanned invoices are in the dev split only.
