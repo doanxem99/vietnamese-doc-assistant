@@ -38,7 +38,10 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 docker compose -f docker-compose.prod.yml --env-file .env.prod ps
 curl -fsS https://your-domain.example/health
 curl -fsSI https://your-domain.example/login
+curl -sS -w '\nHTTP %{http_code}\n' https://your-domain.example/workspaces
 ```
+
+The `/workspaces` request without a session must return HTTP 401 JSON from FastAPI, not an HTML 404 from Next.js.
 
 Caddy obtains and renews the TLS certificate automatically once DNS points at the server and ports 80/443 are reachable. Sign up the first account in the browser, promote it to admin, and open `/admin`:
 
