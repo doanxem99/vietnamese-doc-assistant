@@ -144,6 +144,7 @@ export default function HomePage() {
     string | null
   >(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
+  const [sidebarNotice, setSidebarNotice] = useState<string | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [cleaningId, setCleaningId] = useState<string | null>(null);
@@ -418,6 +419,7 @@ export default function HomePage() {
       setSelectedCitationNumber(null);
       setExportError(null);
       setSidebarError(null);
+      setSidebarNotice(null);
     } catch (error: unknown) {
       setSidebarError(
         errorMessage(error, "Không tạo được không gian làm việc."),
@@ -436,6 +438,7 @@ export default function HomePage() {
     }
     setUploadBusy(true);
     setSidebarError(null);
+    setSidebarNotice(null);
     const failures: string[] = [];
     let uploaded = 0;
     try {
@@ -484,6 +487,9 @@ export default function HomePage() {
             ...failures.map((failure) => `- ${failure}`),
           ].join("\n"),
         );
+      } else {
+        setSidebarError(null);
+        setSidebarNotice(`Đã tải ${uploaded}/${filesToUpload.length} tệp.`);
       }
     } finally {
       setUploadBusy(false);
@@ -494,6 +500,7 @@ export default function HomePage() {
     if (!selectedWorkspaceId || !window.confirm("Xóa tệp này?")) {
       return;
     }
+    setSidebarNotice(null);
     try {
       await deleteFile(selectedWorkspaceId, fileId);
       await refreshFiles(selectedWorkspaceId);
@@ -509,6 +516,7 @@ export default function HomePage() {
     if (!workspaceId || !window.confirm("Xóa cuộc trò chuyện này?")) {
       return;
     }
+    setSidebarNotice(null);
     try {
       await deleteConversation(workspaceId, conversationId);
       if (selectedWorkspaceIdRef.current !== workspaceId) {
@@ -538,6 +546,7 @@ export default function HomePage() {
     }
     abortActiveAnswer();
     conversationRequestRef.current += 1;
+    setSidebarNotice(null);
     try {
       await deleteWorkspace(workspaceId);
       const items = await listWorkspaces();
@@ -564,6 +573,7 @@ export default function HomePage() {
     }
     setRetryingId(fileId);
     setSidebarError(null);
+    setSidebarNotice(null);
     try {
       await retryFile(selectedWorkspaceId, fileId);
       await refreshFiles(selectedWorkspaceId);
@@ -582,6 +592,7 @@ export default function HomePage() {
     }
     setCleaningId(fileId);
     setSidebarError(null);
+    setSidebarNotice(null);
     try {
       await cleanFile(selectedWorkspaceId, fileId);
       await refreshFiles(selectedWorkspaceId);
@@ -600,6 +611,7 @@ export default function HomePage() {
     }
     setExportingFileId(fileId);
     setSidebarError(null);
+    setSidebarNotice(null);
     try {
       await downloadTableExport(selectedWorkspaceId, fileId, originalName);
     } catch (error: unknown) {
@@ -660,10 +672,12 @@ export default function HomePage() {
       return;
     }
     setSelectedConversationId(conversationId);
+    setMessages([]);
     setSelectedCitation(null);
     setSelectedCitationNumber(null);
     setExportError(null);
     setSidebarError(null);
+    setSidebarNotice(null);
     void loadConversation(workspaceId, conversationId);
   };
 
@@ -678,6 +692,7 @@ export default function HomePage() {
     setSelectedCitationNumber(null);
     setExportError(null);
     setSidebarError(null);
+    setSidebarNotice(null);
   };
 
   const handleSelectWorkspace = (workspaceId: string) => {
@@ -695,6 +710,7 @@ export default function HomePage() {
     setSelectedCitationNumber(null);
     setExportError(null);
     setSidebarError(null);
+    setSidebarNotice(null);
   };
 
   const handleAsk = async () => {
@@ -903,6 +919,7 @@ export default function HomePage() {
           onExportFile={handleExportFile}
           exportingFileId={exportingFileId}
           error={sidebarError}
+          notice={sidebarNotice}
         />
         <ChatPanel
           workspaceSelected={Boolean(selectedWorkspaceId)}

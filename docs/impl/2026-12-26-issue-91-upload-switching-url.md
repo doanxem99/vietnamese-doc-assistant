@@ -17,3 +17,5 @@
 - Conversation fetch uses monotonic request id (`loadConversation`) so stale responses/catches cannot apply under a newer selection or workspace.
 - URL sync uses `workspace` and `conversation` params via `history.replaceState`; initial load restores a valid workspace and loads its conversation from URL, falling back to first workspace/fresh chat for stale ids.
 - Web ESLint, `tsc --noEmit`, Prettier check pass; Impeccable detector on changed files returned `[]`. Local Next build not run (known Turbopack sandbox issue); CI build/lint/typecheck/format cover it. No web unit test runner exists in repo.
+- Cross-model review P1s fixed: upload summary now always shows `Đã tải N/M tệp.` (success as `role="status"` notice, failures as `role="alert"` with per-file reasons); selecting a conversation clears old messages before loading. Re-checks + detector clean.
+- Reported P2/P3 only (not fixed): workspace delete/retry/clean/export post-async setters partially unguarded; URL read after workspace list load; theoretical/new-ask finally race; extension-only pre-check.
