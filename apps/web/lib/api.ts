@@ -265,6 +265,29 @@ export async function deleteAccount(): Promise<void> {
   await requestNoContent("/auth/account", { method: "DELETE" });
 }
 
+export async function deleteFile(
+  workspaceId: string,
+  fileId: string,
+): Promise<void> {
+  await requestNoContent(`/workspaces/${workspaceId}/files/${fileId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function deleteConversation(
+  workspaceId: string,
+  conversationId: string,
+): Promise<void> {
+  await requestNoContent(
+    `/workspaces/${workspaceId}/conversations/${conversationId}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function deleteWorkspace(workspaceId: string): Promise<void> {
+  await requestNoContent(`/workspaces/${workspaceId}`, { method: "DELETE" });
+}
+
 export async function getAdminEvaluationRuns(): Promise<EvaluationDashboard> {
   return requestJson<EvaluationDashboard>("/admin/evaluation-runs");
 }
@@ -352,9 +375,13 @@ export async function downloadTableExport(
 export async function uploadFile(
   workspaceId: string,
   file: File,
+  options?: { replace?: boolean },
 ): Promise<FileRecord> {
   const body = new FormData();
   body.append("file", file, file.name);
+  if (options?.replace) {
+    body.append("replace", "true");
+  }
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/workspaces/${workspaceId}/files`, {

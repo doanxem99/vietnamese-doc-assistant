@@ -8,6 +8,7 @@ type Props = {
   selectedConversationId: string | null;
   disabled: boolean;
   onSelectConversation: (conversationId: string) => void;
+  onDeleteConversation: (conversationId: string) => void;
   onNewConversation: () => void;
 };
 
@@ -17,6 +18,7 @@ export function ConversationHistory({
   selectedConversationId,
   disabled,
   onSelectConversation,
+  onDeleteConversation,
   onNewConversation,
 }: Props) {
   return (
@@ -50,20 +52,29 @@ export function ConversationHistory({
           {conversations.map((conversation) => {
             const selected = selectedConversationId === conversation.id;
             return (
-              <li key={conversation.id}>
+              <li key={conversation.id} className="flex items-center gap-1">
                 <button
                   type="button"
                   title={conversation.title}
                   aria-current={selected ? "true" : undefined}
                   disabled={disabled}
                   onClick={() => onSelectConversation(conversation.id)}
-                  className={`min-h-9 w-full truncate rounded-md px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`min-h-9 min-w-0 flex-1 truncate rounded-md px-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
                     selected
                       ? "bg-accent-soft font-semibold text-accent-strong"
                       : "text-ink hover:bg-surface-muted"
                   }`}
                 >
                   {conversation.title}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Xóa cuộc trò chuyện ${conversation.title}`}
+                  disabled={disabled}
+                  onClick={() => onDeleteConversation(conversation.id)}
+                  className="min-h-8 shrink-0 rounded-md border border-danger-ink/50 px-1.5 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Xóa
                 </button>
               </li>
             );

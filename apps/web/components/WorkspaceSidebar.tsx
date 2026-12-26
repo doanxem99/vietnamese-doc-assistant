@@ -11,12 +11,14 @@ type Props = {
   workspacesLoading: boolean;
   selectedWorkspaceId: string | null;
   onSelectWorkspace: (id: string) => void;
+  onDeleteWorkspace: () => void;
   onCreateWorkspace: (name: string) => Promise<void>;
   conversations: Conversation[];
   conversationsLoading: boolean;
   selectedConversationId: string | null;
   historyDisabled: boolean;
   onSelectConversation: (conversationId: string) => void;
+  onDeleteConversation: (conversationId: string) => void;
   onNewConversation: () => void;
   files: FileRecord[];
   filesLoading: boolean;
@@ -24,6 +26,7 @@ type Props = {
   onUpload: (files: FileList) => Promise<void>;
   onRetry: (fileId: string) => Promise<void>;
   retryingId: string | null;
+  onDeleteFile: (fileId: string) => void;
   onClean: (fileId: string) => Promise<void>;
   cleaningId: string | null;
   onExportFile: (fileId: string, originalName: string) => Promise<void>;
@@ -60,12 +63,14 @@ export function WorkspaceSidebar({
   workspacesLoading,
   selectedWorkspaceId,
   onSelectWorkspace,
+  onDeleteWorkspace,
   onCreateWorkspace,
   conversations,
   conversationsLoading,
   selectedConversationId,
   historyDisabled,
   onSelectConversation,
+  onDeleteConversation,
   onNewConversation,
   files,
   filesLoading,
@@ -73,6 +78,7 @@ export function WorkspaceSidebar({
   onUpload,
   onRetry,
   retryingId,
+  onDeleteFile,
   onClean,
   cleaningId,
   onExportFile,
@@ -121,20 +127,30 @@ export function WorkspaceSidebar({
             Đang tải không gian làm việc...
           </p>
         ) : workspaces.length > 0 ? (
-          <label className="mt-2 block text-xs font-medium text-muted">
-            Chọn không gian
-            <select
-              className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
-              value={selectedWorkspaceId ?? ""}
-              onChange={(event) => onSelectWorkspace(event.target.value)}
+          <div className="mt-2">
+            <label className="block text-xs font-medium text-muted">
+              Chọn không gian
+              <select
+                className="mt-1 min-h-11 w-full rounded-md border border-line bg-surface px-2 text-sm text-ink"
+                value={selectedWorkspaceId ?? ""}
+                onChange={(event) => onSelectWorkspace(event.target.value)}
+              >
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={!selectedWorkspaceId}
+              onClick={onDeleteWorkspace}
+              className="mt-1.5 min-h-8 rounded-md border border-danger-ink/50 px-2 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              Xóa không gian
+            </button>
+          </div>
         ) : (
           <p className="mt-1 text-xs text-muted">
             Chưa có không gian làm việc. Tạo một không gian để bắt đầu.
@@ -169,6 +185,7 @@ export function WorkspaceSidebar({
         selectedConversationId={selectedConversationId}
         disabled={historyDisabled || !selectedWorkspaceId}
         onSelectConversation={onSelectConversation}
+        onDeleteConversation={onDeleteConversation}
         onNewConversation={onNewConversation}
       />
 
@@ -250,21 +267,31 @@ export function WorkspaceSidebar({
                       {STATUS_LABEL[file.status]}
                     </span>
                   </div>
-                  {file.status === "ready" &&
-                  (file.file_type === "xlsx" || file.file_type === "csv") ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {file.status === "ready" &&
+                    (file.file_type === "xlsx" || file.file_type === "csv") ? (
+                      <button
+                        type="button"
+                        className="min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={exportingFileId === file.id}
+                        onClick={() =>
+                          void onExportFile(file.id, file.original_name)
+                        }
+                      >
+                        {exportingFileId === file.id
+                          ? "Đang xuất..."
+                          : "Xuất XLSX"}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="mt-1.5 min-h-8 rounded-md border border-line px-2 text-[11px] font-semibold text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
-                      disabled={exportingFileId === file.id}
-                      onClick={() =>
-                        void onExportFile(file.id, file.original_name)
-                      }
+                      aria-label={`Xóa tệp ${file.original_name}`}
+                      className="min-h-8 rounded-md border border-danger-ink/50 px-2 text-[11px] font-semibold text-danger-ink hover:bg-danger-bg"
+                      onClick={() => onDeleteFile(file.id)}
                     >
-                      {exportingFileId === file.id
-                        ? "Đang xuất..."
-                        : "Xuất XLSX"}
+                      Xóa
                     </button>
-                  ) : null}
+                  </div>
                   {file.status === "failed" && file.retryable ? (
                     <div className="mt-1.5">
                       {file.error_message ? (

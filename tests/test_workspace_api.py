@@ -16,7 +16,13 @@ from apps.api.config import Settings
 from apps.api.main import create_app
 from core.ingestion.profiling import profile_spreadsheet
 from core.queue import INGESTION_QUEUE_KEY
-from core.repository import create_file, set_file_profile, set_file_status
+from core.repository import (
+    add_message,
+    create_conversation,
+    create_file,
+    set_file_profile,
+    set_file_status,
+)
 from core.storage import FileStorage
 
 TEST_DATABASE_URL = os.environ.get(
@@ -298,6 +304,142 @@ def test_confirm_cleaning_rejects_missing_or_invalid_files(
     assert missing.status_code == 404
     assert cross_workspace.status_code == 404
     assert not_spreadsheet.status_code == 409
+
+
+def test_duplicate_upload_returns_409_and_replace_replaces_old_assets(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_id = create_workspace(api_client, "Replace workspace")
+    first = upload_pdf(api_client, workspace_id, b"%PDF-1.4\n% old version\n")
+    old_row = db_conn.execute(
+        "SELECT storage_path FROM files WHERE id = %s", (first["id"],)
+    ).fetchone()
+    assert old_row is not None
+    old_path = upload_dir / str(old_row["storage_path"])
+    assert old_path.is_file()
+
+    duplicate = api_client.post(
+        f"/workspaces/{workspace_id}/files",
+        files={"file": ("contract.pdf", b"%PDF-1.4\n% new version\n", "application/pdf")},
+    )
+    assert duplicate.status_code == 409
+
+    replaced = api_client.post(
+        f"/workspaces/{workspace_id}/files",
+        files={"file": ("contract.pdf", b"%PDF-1.4\n% new version\n", "application/pdf")},
+        data={"replace": "true"},
+    )
+    assert replaced.status_code == 201, replaced.text
+    new_data = replaced.json()
+    assert new_data["id"] != first["id"]
+    assert api_client.get(f"/workspaces/{workspace_id}/files/{first['id']}").status_code == 404
+    assert not old_path.exists()
+    new_row = db_conn.execute(
+        "SELECT storage_path FROM files WHERE id = %s", (new_data["id"],)
+    ).fetchone()
+    assert new_row is not None
+    assert (upload_dir / str(new_row["storage_path"])).is_file()
+
+
+def test_delete_file_removes_row_assets_and_is_workspace_scoped(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_id = create_workspace(api_client, "Delete file workspace")
+    other_workspace_id = create_workspace(api_client, "Other delete workspace")
+    uploaded = upload_pdf(api_client, workspace_id)
+    row = db_conn.execute(
+        "SELECT storage_path FROM files WHERE id = %s", (uploaded["id"],)
+    ).fetchone()
+    assert row is not None
+    original = upload_dir / str(row["storage_path"])
+    clean_path = Path(workspace_id) / "clean_copy.csv"
+    table_path = Path(workspace_id) / "tables" / "table_copy.csv"
+    for relative in (clean_path, table_path):
+        target = upload_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x", encoding="utf-8")
+    set_file_profile(
+        db_conn,
+        workspace_id=workspace_id,
+        file_id=uploaded["id"],
+        profile={
+            "sheets": [
+                {
+                    "name": "CSV",
+                    "columns": [],
+                    "dtypes": {},
+                    "row_count": 0,
+                    "sample_rows": [],
+                    "clean_csv_path": clean_path.as_posix(),
+                    "table_csv_path": table_path.as_posix(),
+                }
+            ]
+        },
+    )
+    db_conn.commit()
+
+    cross = api_client.delete(f"/workspaces/{other_workspace_id}/files/{uploaded['id']}")
+    assert cross.status_code == 404
+    deleted = api_client.delete(f"/workspaces/{workspace_id}/files/{uploaded['id']}")
+    assert deleted.status_code == 204
+    assert api_client.get(f"/workspaces/{workspace_id}/files/{uploaded['id']}").status_code == 404
+    assert not original.exists()
+    assert not (upload_dir / clean_path).exists()
+    assert not (upload_dir / table_path).exists()
+
+
+def test_delete_conversation_and_workspace_remove_rows_and_disk_data(
+    api_client: TestClient,
+    upload_dir: Path,
+    db_conn: psycopg.Connection[dict[str, Any]],
+) -> None:
+    workspace_id = create_workspace(api_client, "Delete hierarchy workspace")
+    uploaded = upload_pdf(api_client, workspace_id)
+    row = db_conn.execute(
+        "SELECT storage_path FROM files WHERE id = %s", (uploaded["id"],)
+    ).fetchone()
+    assert row is not None
+    original = upload_dir / str(row["storage_path"])
+    workspace_uuid = UUID(workspace_id)
+    conversation = create_conversation(
+        db_conn,
+        workspace_id=workspace_uuid,
+        title="Conversation to delete",
+    )
+    add_message(
+        db_conn,
+        conversation_id=conversation.id,
+        workspace_id=workspace_uuid,
+        role="user",
+        content="Câu hỏi",
+        citations=[],
+        artifacts=[],
+    )
+    db_conn.commit()
+
+    assert (
+        api_client.delete(f"/workspaces/{workspace_id}/conversations/{conversation.id}").status_code
+        == 204
+    )
+    assert (
+        api_client.get(f"/workspaces/{workspace_id}/conversations/{conversation.id}").status_code
+        == 404
+    )
+    message_count = db_conn.execute(
+        "SELECT count(*) AS count FROM messages WHERE conversation_id = %s",
+        (conversation.id,),
+    ).fetchone()
+    assert message_count is not None
+    assert message_count["count"] == 0
+
+    assert api_client.delete(f"/workspaces/{workspace_id}").status_code == 204
+    assert api_client.get(f"/workspaces/{workspace_id}/files").status_code == 404
+    assert not original.exists()
+    assert not (upload_dir / workspace_id).exists()
 
 
 def test_failed_file_can_be_retried_and_requeued(

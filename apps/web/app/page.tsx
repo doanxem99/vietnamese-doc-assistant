@@ -8,9 +8,13 @@ import { ChatPanel, type ChatMessage } from "@/components/ChatPanel";
 import { CitationPanel } from "@/components/CitationPanel";
 import { WorkspaceSidebar } from "@/components/WorkspaceSidebar";
 import {
+  ApiError,
   askQuestionStream,
   cleanFile,
   createWorkspace,
+  deleteConversation,
+  deleteFile,
+  deleteWorkspace,
   downloadConversationExport,
   downloadTableExport,
   getConversation,
@@ -275,7 +279,21 @@ export default function HomePage() {
     setSidebarError(null);
     try {
       for (const file of Array.from(selectedFiles)) {
-        await uploadFile(selectedWorkspaceId, file);
+        try {
+          await uploadFile(selectedWorkspaceId, file);
+        } catch (error: unknown) {
+          if (error instanceof ApiError && error.status === 409) {
+            if (
+              window.confirm(
+                `Tệp "${file.name}" đã tồn tại. Thay bằng bản mới?`,
+              )
+            ) {
+              await uploadFile(selectedWorkspaceId, file, { replace: true });
+            }
+            continue;
+          }
+          throw error;
+        }
       }
       await refreshFiles(selectedWorkspaceId);
     } catch (error: unknown) {
@@ -285,6 +303,67 @@ export default function HomePage() {
       await refreshFiles(selectedWorkspaceId);
     } finally {
       setUploadBusy(false);
+    }
+  };
+
+  const handleDeleteFile = async (fileId: string) => {
+    if (!selectedWorkspaceId || !window.confirm("Xóa tệp này?")) {
+      return;
+    }
+    try {
+      await deleteFile(selectedWorkspaceId, fileId);
+      await refreshFiles(selectedWorkspaceId);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error ? error.message : "Không thể xóa tệp.",
+      );
+    }
+  };
+
+  const handleDeleteConversation = async (conversationId: string) => {
+    if (!selectedWorkspaceId || !window.confirm("Xóa cuộc trò chuyện này?")) {
+      return;
+    }
+    try {
+      await deleteConversation(selectedWorkspaceId, conversationId);
+      if (selectedConversationId === conversationId) {
+        setSelectedConversationId(null);
+        setMessages([]);
+      }
+      await refreshConversations(selectedWorkspaceId);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không thể xóa cuộc trò chuyện.",
+      );
+    }
+  };
+
+  const handleDeleteWorkspace = async () => {
+    if (
+      !selectedWorkspaceId ||
+      !window.confirm("Xóa không gian làm việc và toàn bộ dữ liệu bên trong?")
+    ) {
+      return;
+    }
+    try {
+      await deleteWorkspace(selectedWorkspaceId);
+      const items = await listWorkspaces();
+      setWorkspaces(items);
+      setSelectedWorkspaceId(items[0]?.id ?? null);
+      setSelectedConversationId(null);
+      setFiles([]);
+      setConversations([]);
+      setMessages([]);
+      setSelectedCitation(null);
+      setSelectedCitationNumber(null);
+    } catch (error: unknown) {
+      setSidebarError(
+        error instanceof Error
+          ? error.message
+          : "Không thể xóa không gian làm việc.",
+      );
     }
   };
 
@@ -587,7 +666,16 @@ export default function HomePage() {
           onSelectConversation={(conversationId) => {
             void handleSelectConversation(conversationId);
           }}
+          onDeleteConversation={(conversationId) => {
+            void handleDeleteConversation(conversationId);
+          }}
           onNewConversation={handleNewConversation}
+          onDeleteWorkspace={() => {
+            void handleDeleteWorkspace();
+          }}
+          onDeleteFile={(fileId) => {
+            void handleDeleteFile(fileId);
+          }}
           files={files}
           filesLoading={filesLoading}
           uploadBusy={uploadBusy}

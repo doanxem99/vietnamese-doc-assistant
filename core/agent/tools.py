@@ -210,6 +210,7 @@ class WorkspaceToolkit:
                 rows = self._conn.execute(
                     "SELECT original_name, storage_path, profile FROM files "
                     "WHERE workspace_id = %s AND status = 'ready' "
+                    "AND file_type IN ('xlsx', 'csv') "
                     "ORDER BY created_at, id",
                     (self._workspace_id,),
                 ).fetchall()
