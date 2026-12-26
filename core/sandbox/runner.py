@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MAX_STDOUT_CHARS = 1200
+MAX_STDOUT_CHARS = 4000
 DEFAULT_SANDBOX_IMAGE = "vda-sandbox:local"
 SANDBOX_UID = 10001
 # Group-writable only: the container runs as uid 10001 with the host process gid.
@@ -34,6 +34,7 @@ class RunPythonResult(BaseModel):
     stderr: str
     exit_code: int
     timed_out: bool
+    stdout_truncated: bool = False
     artifacts: list[SandboxArtifact] = Field(default_factory=list)
 
 
@@ -41,6 +42,16 @@ def _decode(value: bytes | None) -> str:
     if value is None:
         return ""
     return value.decode("utf-8", errors="replace")
+
+
+def _truncate_output(text: str, limit: int = MAX_STDOUT_CHARS) -> tuple[str, bool]:
+    if len(text) <= limit:
+        return text, False
+    cut = text[:limit]
+    newline = cut.rfind("\n")
+    if newline >= 0:
+        cut = cut[: newline + 1]
+    return cut, True
 
 
 class SandboxRunner:
@@ -202,26 +213,33 @@ class SandboxRunner:
                     timeout=self._timeout_seconds,
                     check=False,
                 )
-                stdout = _decode(completed.stdout)
+                stdout, stdout_truncated = _truncate_output(_decode(completed.stdout))
                 stderr = _decode(completed.stderr)
+                if len(stderr) > MAX_STDOUT_CHARS:
+                    stderr = stderr[-MAX_STDOUT_CHARS:]
                 exit_code = completed.returncode
             except subprocess.TimeoutExpired as exc:
                 self._remove_container(container_name)
                 timed_out = True
-                stdout = _decode(exc.stdout)
+                stdout, stdout_truncated = _truncate_output(_decode(exc.stdout))
                 timeout_message = "Thời gian thực thi vượt quá giới hạn."
                 raw_stderr = _decode(exc.stderr)
                 max_prefix = max(0, MAX_STDOUT_CHARS - len(timeout_message) - 1)
-                stderr = f"{raw_stderr[:max_prefix]}\n{timeout_message}".strip()
+                stderr = (
+                    f"{raw_stderr[-max_prefix:] if max_prefix else ''}\n{timeout_message}".strip()
+                )
+                if len(stderr) > MAX_STDOUT_CHARS:
+                    stderr = stderr[-MAX_STDOUT_CHARS:]
                 exit_code = -1
 
             artifacts = self._collect_artifacts(workspace_id, run_id, artifact_dir)
             return RunPythonResult(
                 run_id=run_id,
-                stdout=stdout[:MAX_STDOUT_CHARS],
-                stderr=stderr[:MAX_STDOUT_CHARS],
+                stdout=stdout,
+                stderr=stderr,
                 exit_code=exit_code,
                 timed_out=timed_out,
+                stdout_truncated=stdout_truncated,
                 artifacts=artifacts,
             )
         finally:

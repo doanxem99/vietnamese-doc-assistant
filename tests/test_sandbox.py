@@ -175,6 +175,21 @@ def test_run_python_can_read_xlsx_with_pandas(sandbox_env: SandboxEnv) -> None:
     assert "1" in result.stdout
 
 
+def test_run_python_keeps_stderr_tail_without_truncation_flag(sandbox_env: SandboxEnv) -> None:
+    code = """
+import sys
+sys.stderr.write("x" * 5000 + "FINAL_ERROR")
+raise SystemExit(1)
+"""
+
+    result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
+
+    assert result.exit_code != 0
+    assert result.stdout_truncated is False
+    assert len(result.stderr) <= MAX_STDOUT_CHARS
+    assert result.stderr.endswith("FINAL_ERROR")
+
+
 def test_run_python_returns_structured_error_on_exception(sandbox_env: SandboxEnv) -> None:
     code = 'print("before")\nraise ValueError("boom")\n'
 
@@ -194,7 +209,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-print("x" * 3000)
+print("x" * 4500)
+print("last line should not appear")
 fig, ax = plt.subplots()
 ax.plot([1, 2, 3], [1, 4, 9])
 fig.savefig("/output/chart.png")
@@ -203,8 +219,10 @@ fig.savefig("/output/chart.png")
     result = sandbox_env.runner.run_python(sandbox_env.workspace_id, code)
 
     assert result.exit_code == 0
-    assert len(result.stdout) == MAX_STDOUT_CHARS
-    assert MAX_STDOUT_CHARS <= 1200
+    assert result.stdout_truncated is True
+    assert len(result.stdout) <= MAX_STDOUT_CHARS
+    assert MAX_STDOUT_CHARS == 4000
+    assert "last line should not appear" not in result.stdout
     assert len(result.artifacts) == 1
     artifact = result.artifacts[0]
     assert artifact.name == "chart.png"

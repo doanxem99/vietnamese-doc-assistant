@@ -197,7 +197,13 @@ function ArtifactPanels({ artifacts }: { artifacts: ArtifactRef[] }) {
                         key={file.name}
                         className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-muted tabular-nums"
                       >
-                        {file.name}
+                        <a
+                          href={apiUrl(file.url)}
+                          download={file.name}
+                          className="underline underline-offset-2 hover:text-ink"
+                        >
+                          {file.name}
+                        </a>
                       </li>
                     ))}
                   </ul>
