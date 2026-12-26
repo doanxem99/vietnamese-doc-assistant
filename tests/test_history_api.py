@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -208,3 +209,75 @@ def test_conversations_persist_ordered_messages_and_scope_to_workspace(
             },
         )
         assert missing_conversation.status_code == 404
+
+
+def test_unverified_answer_notice_in_history_and_exports(
+    db_conn: psycopg.Connection[dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    import pymupdf
+    from docx import Document
+
+    from core.agent.verifier import UNVERIFIED_ANSWER_NOTICE
+
+    llm = ScriptedLLM([])
+    settings = Settings(
+        database_url=TEST_DATABASE_URL,
+        redis_url=TEST_REDIS_URL,
+        upload_dir=tmp_path / "uploads",
+        artifact_root=tmp_path / "artifacts",
+    )
+    app = create_app(
+        settings,
+        llm=llm,
+        embedder=FixedEmbedder(),
+        sandbox_runner=FakeSandboxRunner(),  # type: ignore[arg-type]
+    )
+    bad_answer = "Doanh thu năm 2026 là 9.999.999.999 đồng."
+    with TestClient(app) as client:
+        signup_user(client, email="notice@example.com")
+        workspace = client.post("/workspaces", json={"name": "Notice workspace"})
+        assert workspace.status_code == 201
+        workspace_id = workspace.json()["id"]
+        _seed_chunk(db_conn, UUID(workspace_id))
+        llm.responses.extend(
+            [
+                tool_response(
+                    "final_answer",
+                    {"answer": bad_answer, "citations": [], "artifacts": []},
+                ),
+                tool_response(
+                    "final_answer",
+                    {"answer": bad_answer, "citations": [], "artifacts": []},
+                ),
+            ]
+        )
+        response = client.post(
+            f"/workspaces/{workspace_id}/questions",
+            json={"question": "Doanh thu năm 2026 là bao nhiêu?"},
+        )
+        assert response.status_code == 200, response.text
+        done = parse_sse(response.text)[-1][1]
+        assert done["verifier_passed"] is False
+        conversation_id = done["conversation_id"]
+
+        detail = client.get(f"/workspaces/{workspace_id}/conversations/{conversation_id}")
+        assert detail.status_code == 200
+        assistant = detail.json()["messages"][-1]
+        assert assistant["verifier_passed"] is False
+        assert assistant["limit_reached"] is False
+
+        docx_response = client.get(
+            f"/workspaces/{workspace_id}/conversations/{conversation_id}/export/docx"
+        )
+        assert docx_response.status_code == 200
+        document = Document(BytesIO(docx_response.content))
+        assert UNVERIFIED_ANSWER_NOTICE in "\n".join(p.text for p in document.paragraphs)
+
+        pdf_response = client.get(
+            f"/workspaces/{workspace_id}/conversations/{conversation_id}/export/pdf"
+        )
+        assert pdf_response.status_code == 200
+        with pymupdf.open(stream=pdf_response.content, filetype="pdf") as pdf:  # type: ignore[no-untyped-call]
+            pdf_text = "".join(page.get_text() for page in pdf)
+        assert UNVERIFIED_ANSWER_NOTICE in pdf_text

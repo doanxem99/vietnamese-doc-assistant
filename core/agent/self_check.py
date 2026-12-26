@@ -117,6 +117,7 @@ def self_check_answer(
     seen_chunks: Mapping[UUID, RetrievedChunk],
     run_python_outputs: Sequence[str],
     run_python_run_ids: Sequence[UUID],
+    question: str = "",
     extra_errors: Sequence[str] = (),
 ) -> VerifierResult:
     base = verify_answer(
@@ -126,6 +127,7 @@ def self_check_answer(
         seen_chunks=seen_chunks,
         run_python_outputs=run_python_outputs,
         run_python_run_ids=run_python_run_ids,
+        question=question,
         extra_errors=extra_errors,
     )
     errors = list(base.errors)

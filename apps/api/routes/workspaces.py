@@ -172,6 +172,8 @@ def _export_messages(
                 content=message.content,
                 citations=list(message.citations),
                 charts=charts,
+                verifier_passed=message.verifier_passed,
+                limit_reached=message.limit_reached,
             )
         )
     return export_messages

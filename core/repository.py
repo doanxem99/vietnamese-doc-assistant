@@ -104,7 +104,9 @@ _MESSAGE_SELECT_COLUMNS = (
     "m.artifacts, m.run_id, m.created_at, "
     "COALESCE(r.total_tokens, 0) AS total_tokens, r.cost_usd, "
     "COALESCE(r.total_seconds, 0.0) AS total_seconds, "
-    "r.routing_decision, r.model"
+    "r.routing_decision, r.model, "
+    "(r.verifier_result->>'passed')::boolean AS verifier_passed, "
+    "COALESCE((r.verifier_result->>'limit_reached')::boolean, false) AS limit_reached"
 )
 
 

@@ -158,6 +158,8 @@ class ConversationMessage(BaseModel):
     total_seconds: float = 0.0
     routing_decision: dict[str, Any] | None = None
     model: str | None = None
+    verifier_passed: bool | None = None
+    limit_reached: bool = False
 
 
 class ConversationDetail(Conversation):

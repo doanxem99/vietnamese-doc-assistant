@@ -45,6 +45,8 @@ function toChatMessage(message: ConversationMessage): ChatMessage {
     runId: message.run_id ?? undefined,
     pending: false,
     error: null,
+    verifierPassed: message.verifier_passed ?? undefined,
+    limitReached: message.limit_reached ?? false,
     usage:
       message.role === "assistant"
         ? {
@@ -475,6 +477,7 @@ export default function HomePage() {
               pending: false,
               refusal: payload.refusal,
               verifierPassed: payload.verifier_passed,
+              limitReached: payload.limit_reached,
               error: null,
               usage: {
                 totalTokens: payload.total_tokens,
