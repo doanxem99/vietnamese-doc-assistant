@@ -239,11 +239,14 @@ class SandboxRunner:
             total_bytes = [0]
 
             def read_stream(stream: Any, target: bytearray) -> None:
+                exceeded = False
                 try:
                     while True:
-                        chunk = stream.read(4096)
+                        chunk = stream.read(65536 if exceeded else 4096)
                         if not chunk:
                             return
+                        if exceeded:
+                            continue
                         with buffer_lock:
                             remaining = MAX_SANDBOX_OUTPUT_BYTES - total_bytes[0]
                             if remaining > 0:
@@ -252,7 +255,7 @@ class SandboxRunner:
                                 total_bytes[0] += len(piece)
                             if len(chunk) > max(0, remaining):
                                 limit_hit.set()
-                                return
+                                exceeded = True
                 except (OSError, ValueError):
                     return
 
@@ -357,13 +360,25 @@ class SandboxRunner:
                 shutil.rmtree(staging_dir, ignore_errors=True)
 
     def _remove_container(self, container_name: str) -> None:
-        subprocess.run(
-            [self._docker_binary, "rm", "-f", container_name],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                [self._docker_binary, "rm", "-f", container_name],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(
+                    [self._docker_binary, "kill", container_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return
 
     @staticmethod
     def _iter_regular_files(root: Path) -> list[Path]:
