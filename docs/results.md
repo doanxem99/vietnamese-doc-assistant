@@ -332,3 +332,48 @@ Total cost: 0.0
 - Demo video self-review: `vda-local-demo.mp4` (local temp folder, not committed), H.264 1280x800, 108.28s, 1,707,314 bytes; sampled frames cover login, the 14 sample files plus one additional demo upload (`demo_upload_2026.csv`, 15 total), three answers, citation panel, expanded Python panel, DOCX/PDF export, account deletion, and final signed-out screen with the delete confirmation caption. Cursor samples: 4,000 samples, max jump 27.3 px, zero `(0,0)` samples; no secrets visible.
 - Accuracy check: no paid held-back rerun (owner declined). Recorded phase 2 held-back test accuracy is 100.0% at `910ca10`; recorded phase 3 routing dev accuracy is 100.0% at `88886b7`; local acceptance matched q001/q016/q037 expectations. Different splits mean this is not a strict held-back regression proof.
 - Details and evidence: `docs/impl/2026-12-24-issue-28-local-acceptance.md` and `docs/impl/2026-12-24-local-compose-sandbox.md`.
+
+## Phase 3 fix verification evaluation (2026-12-26)
+
+Owner approved paid OpenCode Go evaluation on 2026-12-26 after the Phase 3 fixes (#84-#98). The real evaluation runner was fixed to pass the OCR engine during ingestion (commit `bf692a2`), then run inside the worker container so all five scanned invoices were OCR-searchable.
+
+- Date: 2026-12-26
+- Commit: `bf692a2` (on `main`)
+- Provider: `opencode-go`
+- Dev: 45 questions, 3 runs per question
+- Test: 15 questions, 1 run per question
+
+| Metric | Dev result (45 × 3) | Test result (15 × 1) | Target |
+|---|---:|---:|---:|
+| Accuracy | 97.8% | 100.0% | 70.0% (dev) / 85.0% (test phase 2) |
+| Citation correctness | 100.0% | 100.0% | 80.0% |
+| Refusal accuracy | 100.0% | 100.0% | 80.0% |
+| Stability | 93.3% | 100.0%* | 60.0% |
+| Cost | 15,990.5 tokens/question | 14,687.8 tokens/question | record only |
+| Median latency | 15.06s | 11.78s | under 30s |
+
+Total tokens: dev 2,158,722; test 220,317. Total cost: 0.0 (OpenCode Go subscription reported zero cost; tokens recorded).
+
+\*Test stability is trivially 100.0% with one run per question; it is not an independent 3-run stability measurement.
+
+### Before and after
+
+| Metric | Dev 3-run baseline (`79383cc`, 2026-12-20) | Phase 3 routing dev (`88886b7`, 1 run, 2026-12-23) | Phase 3 fix dev (`bf692a2`, 3 runs, 2026-12-26) | Test baseline (`910ca10`, 3 runs, 2026-12-22) | Phase 3 fix test (`bf692a2`, 1 run, 2026-12-26) |
+|---|---:|---:|---:|---:|---:|
+| Accuracy | 99.3% | 100.0% | 97.8% | 100.0% | 100.0% |
+| Citation correctness | 98.7% | 100.0% | 100.0% | 100.0% | 100.0% |
+| Refusal accuracy | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
+| Stability | 97.8% | 100.0% | 93.3% | 100.0% | 100.0%* |
+| Tokens per question | 14,826.7 | 15,005.6 | 15,990.5 | 15,647.9 | 14,687.8 |
+| Median latency | 11.42s | 11.17s | 15.06s | 9.69s | 11.78s |
+
+### Breakdown and causes
+
+- Dev: document lookup 33/33, calculation 33/33, mixed 42/45, unanswerable 24/24; citation correctness 100.0%; no errors.
+- Test: document lookup 4/4, calculation 4/4, mixed 5/5, unanswerable 2/2; citation correctness 100.0%; no errors.
+- All targets passed; no missed target requires a cause. The three dev misses are grading-format misses, not wrong values: q034 run 1 answered `47,668,260 đồng` for expected `47.668.260 đồng`, q036 run 2 answered `55,887,930 đồng` for expected `55.887.930 đồng`, and q037 run 0 answered `56,214,130 đồng` for expected `56.214.130 đồng`. The deterministic grader treats comma thousands separators without a dot as a decimal/unparseable token, so those otherwise-correct calculations were scored wrong. Tokens and latency rose modestly versus earlier baselines; the test split run once costs 14,687.8 tokens/question.
+- Run reports are git-ignored under `evals/reports/opencode-dev-20261226T132502367222Z/` and `evals/reports/opencode-test-20261226T140532487141Z/`.
+
+### Evaluation-set limitations
+
+The evaluation set has no messy files, no follow-up questions, and only three customer contracts (plus invoice, price-list, supplier and policy files). Those gaps are covered by tests from the Phase 3 fixes instead: Task 2 (#85) tests spreadsheet value cleaning and mixed formats, Task 7 (#90) tests follow-up/routing/date/status behavior, and Task 12 (#95) tests template-contract search/file-name matching and original source display. The five scanned invoices are in the dev split only; the test split does not independently cover OCR.

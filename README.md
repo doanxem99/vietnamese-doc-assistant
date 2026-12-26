@@ -18,7 +18,7 @@ All sample data is synthetic.
 
 Saved conversations can be exported to DOCX or PDF with citations and chart artifacts; ready XLSX/CSV files can be exported to XLSX with the `Xuất DOCX`, `Xuất PDF`, and `Xuất XLSX` controls.
 
-Each completed answer shows token count, cost, elapsed seconds, and the routing decision. Simple questions route to the cheaper `CHEAP_LLM_MODEL` (default `hy4-flash`); complex questions use `LLM_MODEL` (default `deepseek-v4.1-flash`). Phase 3 routing dev check (45 questions, 1 run, commit `88886b7`, 2026-12-23): 100.0% accuracy, 100.0% citation correctness, 100.0% refusal accuracy, 15,005.6 tokens/question, 11.17s median latency.
+Each completed answer shows token count, cost, elapsed seconds, and the routing decision. Simple questions route to the cheaper `CHEAP_LLM_MODEL` (default `hy4-flash`); complex questions use `LLM_MODEL` (default `deepseek-v4.1-flash`). Phase 3 fix evaluation (commit `bf692a2`, 2026-12-26): dev 45 questions × 3 runs 97.8% accuracy, 100.0% citation correctness, 100.0% refusal accuracy, 93.3% stability, 15,990.5 tokens/question, 15.06s median latency; test 15 questions × 1 run 100.0% accuracy, 100.0% citation correctness, 100.0% refusal accuracy, 14,687.8 tokens/question, 11.78s median latency. See `docs/results.md` for before/after numbers, causes, and evaluation-set limitations.
 
 ## Quick start
 
