@@ -13,6 +13,8 @@ from docx import Document
 from docx.shared import Inches
 from PIL import Image
 
+from core.agent.verifier import UNVERIFIED_ANSWER_NOTICE
+
 FONT_DIR = Path(__file__).resolve().parents[1] / "evals" / "data" / "fonts"
 PDF_FONT_REGULAR = FONT_DIR / "DejaVuSans.ttf"
 PDF_FONT_BOLD = FONT_DIR / "DejaVuSans-Bold.ttf"
@@ -30,6 +32,8 @@ class ExportMessage:
     content: str
     citations: list[dict[str, Any]] = field(default_factory=list)
     charts: list[ExportChart] = field(default_factory=list)
+    verifier_passed: bool | None = None
+    limit_reached: bool = False
 
 
 def _citation_line(index: int, citation: dict[str, Any]) -> str:
@@ -67,6 +71,8 @@ def render_conversation_docx(
         label_run = label.add_run(_role_label(message.role))
         label_run.bold = True
         document.add_paragraph(message.content)
+        if message.verifier_passed is False and not message.limit_reached:
+            document.add_paragraph(UNVERIFIED_ANSWER_NOTICE)
         if message.citations:
             citation_heading = document.add_paragraph()
             citation_heading.add_run("Trích dẫn").bold = True
@@ -201,6 +207,8 @@ def render_conversation_pdf(
     for message in messages:
         layout.write(_role_label(message.role), bold=True, size=11)
         layout.write(message.content, size=10)
+        if message.verifier_passed is False and not message.limit_reached:
+            layout.write(UNVERIFIED_ANSWER_NOTICE, size=9)
         if message.citations:
             layout.write("Trích dẫn", bold=True, size=10)
             for index, citation in enumerate(message.citations, start=1):

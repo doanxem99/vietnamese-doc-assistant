@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
 from core.agent.self_check import prune_citations, self_check_answer
 from core.agent.verifier import REFUSAL_ANSWER, verify_answer
 from core.retrieval.hybrid import RetrievedChunk
@@ -198,6 +200,67 @@ def test_prune_citations_renumbers_kept_citation_after_middle_drop() -> None:
 
     assert citations == [first.chunk_id, last.chunk_id]
     assert answer == "Thời hạn là 30 ngày [1]; giá là 1.200.000 đồng [2]."
+
+
+@pytest.mark.parametrize(
+    ("evidence", "answer", "question", "expected"),
+    [
+        ("843075000", "Doanh thu tháng 3/2026 là 843.075.000 đồng", "tháng 3/2026", True),
+        ("30 ngày; 0,05%", "1. Thời hạn 30 ngày\n2. Tỷ lệ 0,05%", "", True),
+        ("72549180", "khoảng 72,5 triệu đồng", "", True),
+        ("0.125", "tăng 12,5%", "", True),
+        ("60574720", "60,574,720 đồng", "", True),
+        ("12345678.6666", "12.345.679 đồng", "", True),
+        ("-5000000", "lỗ 5.000.000 đồng", "", True),
+        ("-5000000", "lại 5.000.000 đồng", "", False),
+        ("0.125", "tăng 125%", "", False),
+        ("12.345", "12.345 kg", "", False),
+        ("500000", "Năm 2025 đạt 500.000 đồng", "năm 2026", False),
+    ],
+)
+def test_verifier_number_rules_table(
+    evidence: str,
+    answer: str,
+    question: str,
+    expected: bool,
+) -> None:
+    if "%" in evidence or "ngày" in evidence:
+        chunk = make_chunk(evidence)
+        result = verify_answer(
+            answer=answer,
+            question=question,
+            citations=[chunk.chunk_id],
+            artifacts=[],
+            seen_chunks={chunk.chunk_id: chunk},
+            run_python_outputs=[],
+            run_python_run_ids=[],
+        )
+    else:
+        run_id = uuid4()
+        result = verify_answer(
+            answer=answer,
+            question=question,
+            citations=[],
+            artifacts=[run_id],
+            seen_chunks={},
+            run_python_outputs=[evidence],
+            run_python_run_ids=[run_id],
+        )
+    assert result.passed is expected, result.errors
+
+
+def test_verifier_accepts_question_and_citation_metadata_numbers() -> None:
+    chunk = make_chunk("Điều 3. Thời hạn thanh toán là 30 ngày.")
+    result = verify_answer(
+        answer="Hợp đồng customer_contract_an_nhien.pdf trang 3 nêu 30 ngày.",
+        question="Hợp đồng An Nhiên 2026 ghi bao nhiêu ngày?",
+        citations=[chunk.chunk_id],
+        artifacts=[],
+        seen_chunks={chunk.chunk_id: chunk},
+        run_python_outputs=[],
+        run_python_run_ids=[],
+    )
+    assert result.passed is True, result.errors
 
 
 def test_prune_citations_keeps_at_least_one_citation_for_answer() -> None:

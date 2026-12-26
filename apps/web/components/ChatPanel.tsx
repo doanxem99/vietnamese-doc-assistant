@@ -29,6 +29,7 @@ export type ChatMessage = {
   error?: string | null;
   refusal?: boolean;
   verifierPassed?: boolean;
+  limitReached?: boolean;
   usage?: MessageUsage;
 };
 
@@ -286,6 +287,16 @@ export function ChatPanel({
                   </p>
                 ) : (
                   <>
+                    {message.verifierPassed === false &&
+                    !message.limitReached ? (
+                      <p
+                        role="status"
+                        className="mb-2 rounded-md bg-warn-bg px-2 py-1.5 text-xs font-medium leading-snug text-warn-ink"
+                      >
+                        Chưa kiểm chứng được số liệu trong câu trả lời này. Hãy
+                        đối chiếu với nguồn.
+                      </p>
+                    ) : null}
                     {message.refusal ? (
                       <p className="rounded-md bg-warn-bg px-2 py-1.5 text-sm font-medium text-warn-ink">
                         {message.content}

@@ -87,6 +87,8 @@ export type ConversationMessage = {
   total_seconds?: number;
   routing_decision?: RoutingDecision | null;
   model?: string | null;
+  verifier_passed?: boolean | null;
+  limit_reached?: boolean;
 };
 
 export type ConversationDetail = Conversation & {

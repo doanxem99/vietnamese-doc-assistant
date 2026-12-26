@@ -305,6 +305,7 @@ class Agent:
                 seen_chunks=seen_chunks,
                 run_python_outputs=run_python_outputs,
                 run_python_run_ids=run_python_run_ids,
+                question=question,
                 extra_errors=extra_errors,
             )
             step_result = json.dumps(
@@ -384,6 +385,7 @@ class Agent:
                     seen_chunks=seen_chunks,
                     run_python_outputs=run_python_outputs,
                     run_python_run_ids=run_python_run_ids,
+                    question=question,
                 )
                 step_result = json.dumps(
                     {"passed": verifier.passed, "errors": verifier.errors},
@@ -432,6 +434,7 @@ class Agent:
                         seen_chunks=seen_chunks,
                         run_python_outputs=run_python_outputs,
                         run_python_run_ids=run_python_run_ids,
+                        question=question,
                         extra_errors=extra_errors,
                     )
                     step_result = json.dumps(
@@ -514,9 +517,9 @@ class Agent:
 
                 if tool_call.name == "run_python":
                     if isinstance(output.data, RunPythonResult):
-                        run_python_run_ids.append(output.data.run_id)
-                        run_python_outputs.append(f"{output.data.stdout}\n{output.data.stderr}")
                         if output.data.exit_code == 0 and not output.data.timed_out:
+                            run_python_run_ids.append(output.data.run_id)
+                            run_python_outputs.append(output.data.stdout)
                             failed_python_streak = 0
                         else:
                             failed_python_streak += 1
