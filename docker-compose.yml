@@ -3,6 +3,7 @@ name: vietnamese-doc-assistant
 services:
   db:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
@@ -23,6 +24,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
@@ -32,6 +34,7 @@ services:
       retries: 10
 
   api:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: infra/Dockerfile.api
@@ -72,6 +75,7 @@ services:
       retries: 5
 
   worker:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: infra/Dockerfile.worker
@@ -103,6 +107,7 @@ services:
       retries: 5
 
   web:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: infra/Dockerfile.web

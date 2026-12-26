@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +22,7 @@ from core.models import ChunkInsert, FileRecord
 from core.queue import IngestionJob
 from core.repository import (
     get_file,
+    increment_ingestion_attempts,
     replace_chunks,
     set_file_profile,
     set_file_status,
@@ -28,6 +30,43 @@ from core.repository import (
 from core.storage import FileStorage
 
 logger = logging.getLogger(__name__)
+
+EMBED_BATCH_SIZE = 100
+MAX_OCR_IMAGE_SIDE = 3500
+MAX_UNPACKED_BYTES = 200 * 1024 * 1024
+
+
+class IngestionError(Exception):
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.user_message = message
+        self.retryable = retryable
+
+
+def _failure_details(exc: Exception) -> tuple[str, bool]:
+    if isinstance(exc, IngestionError):
+        return exc.user_message, exc.retryable
+    if isinstance(exc, MemoryError):
+        return "Tệp quá lớn để xử lý.", False
+    if isinstance(exc, UnicodeDecodeError):
+        return "Không đọc được mã hóa văn bản của tệp.", False
+    if isinstance(exc, zipfile.BadZipFile):
+        return "Tệp bị hỏng hoặc không đúng định dạng.", False
+    if isinstance(exc, TimeoutError):
+        return "Xử lý tệp mất quá nhiều thời gian.", True
+    return "Không thể xử lý tệp. Vui lòng thử lại sau.", True
+
+
+def _check_unpacked_size(path: Path) -> None:
+    if path.suffix.lower() not in {".xlsx", ".docx"}:
+        return
+    try:
+        with zipfile.ZipFile(path) as archive:
+            total = sum(info.file_size for info in archive.infolist())
+    except zipfile.BadZipFile as exc:
+        raise IngestionError("Tệp bị hỏng hoặc không đúng định dạng.", retryable=False) from exc
+    if total > MAX_UNPACKED_BYTES:
+        raise IngestionError("Tệp nén quá lớn để xử lý.", retryable=False)
 
 
 @dataclass(frozen=True)
@@ -44,16 +83,16 @@ def _log(event: str, run_id: str, **fields: Any) -> None:
 
 
 def _embed_chunks(chunks: list[ChunkInput], embedder: Embedder) -> list[ChunkInsert]:
-    non_empty_indices = [index for index, chunk in enumerate(chunks) if chunk.content]
-    vectors: list[list[float]] = []
-    if non_empty_indices:
-        response = embedder.embed([chunks[index].content for index in non_empty_indices])
-        if len(response.vectors) != len(non_empty_indices):
-            raise ValueError("Embedder returned an unexpected number of vectors")
-        vectors = response.vectors
-
-    vector_iterator = iter(vectors)
     inserts: list[ChunkInsert] = []
+    non_empty = [chunk for chunk in chunks if chunk.content]
+    vectors: list[list[float]] = []
+    for start in range(0, len(non_empty), EMBED_BATCH_SIZE):
+        batch = non_empty[start : start + EMBED_BATCH_SIZE]
+        response = embedder.embed([chunk.content for chunk in batch])
+        if len(response.vectors) != len(batch):
+            raise IngestionError("Không thể xử lý tệp: không tạo được chỉ mục tìm kiếm.")
+        vectors.extend(response.vectors)
+    vector_iterator = iter(vectors)
     for chunk in chunks:
         embedding = next(vector_iterator) if chunk.content else None
         inserts.append(
@@ -70,13 +109,14 @@ def _embed_chunks(chunks: list[ChunkInput], embedder: Embedder) -> list[ChunkIns
 
 
 def _apply_ocr(
-    path: Any,
+    path: Path,
     document: ParsedDocument,
     ocr_engine: OcrEngine,
-) -> ParsedDocument:
+) -> tuple[ParsedDocument, int]:
     if not any(page.needs_ocr for page in document.pages):
-        return document
+        return document, 0
     pages: list[ParsedPage] = []
+    unreadable = 0
     with pymupdf.open(path) as pdf:
         for page in document.pages:
             if not page.needs_ocr:
@@ -84,15 +124,24 @@ def _apply_ocr(
                 continue
             try:
                 pdf_page = pdf[page.page_number - 1]
-                pixmap = pdf_page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
+                max_side = max(pdf_page.rect.width, pdf_page.rect.height)
+                dpi = 200
+                if max_side > 0:
+                    dpi = min(200, max(72, int(MAX_OCR_IMAGE_SIDE * 72 / max_side)))
+                pixmap = pdf_page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
                 text = ocr_engine.extract_text(pixmap.tobytes("png")).strip()
             except Exception:
+                logger.exception("OCR failed for page %s", page.page_number)
                 text = ""
             if text:
-                pages.append(ParsedPage(page_number=page.page_number, text=text, needs_ocr=False))
+                combined = "\n".join(part for part in (page.text.strip(), text) if part)
+                pages.append(
+                    ParsedPage(page_number=page.page_number, text=combined, needs_ocr=False)
+                )
             else:
+                unreadable += 1
                 pages.append(page)
-    return ParsedDocument(pages=pages)
+    return ParsedDocument(pages=pages), unreadable
 
 
 def _write_table_csv(
@@ -211,17 +260,25 @@ def process_ingestion_job(
         return IngestionOutcome(file_id=job.file_id, status="failed", error=error)
 
     try:
+        increment_ingestion_attempts(
+            conn,
+            workspace_id=job.workspace_id,
+            file_id=job.file_id,
+        )
         set_file_status(
             conn,
             workspace_id=job.workspace_id,
             file_id=job.file_id,
             status="processing",
             error_message=None,
+            retryable=True,
         )
         conn.commit()
 
         path = storage.resolve(file_record.storage_path)
+        _check_unpacked_size(path)
         profile_payload: dict[str, Any] | None = None
+        ocr_warning: str | None = None
         if file_record.file_type in {"xlsx", "csv"}:
 
             def write_table_csv(sheet_name: str, dataframe: pd.DataFrame) -> str:
@@ -241,11 +298,22 @@ def process_ingestion_job(
             profile_payload = profile.model_dump()
         elif file_record.file_type in {"pdf", "docx"}:
             parsed = parse_document(path, file_record.file_type)
-            if ocr_engine is not None:
-                parsed = _apply_ocr(path, parsed, ocr_engine)
+            if ocr_engine is not None and any(page.needs_ocr for page in parsed.pages):
+                parsed, _unreadable = _apply_ocr(path, parsed, ocr_engine)
+            if not any(page.text.strip() for page in parsed.pages):
+                raise IngestionError(
+                    "Không đọc được văn bản trong tệp.",
+                    retryable=False,
+                )
+            unreadable_pages = sum(1 for page in parsed.pages if page.needs_ocr)
+            if unreadable_pages:
+                ocr_warning = f"{unreadable_pages} trang không đọc được văn bản."
             chunk_inputs = chunk_document(parsed)
         else:
-            raise ValueError(f"Định dạng tệp không được hỗ trợ: {file_record.file_type}")
+            raise IngestionError(
+                f"Định dạng tệp không được hỗ trợ: {file_record.file_type}",
+                retryable=False,
+            )
 
         chunk_inserts = _embed_chunks(chunk_inputs, embedder)
 
@@ -268,7 +336,8 @@ def process_ingestion_job(
                 workspace_id=job.workspace_id,
                 file_id=job.file_id,
                 status="ready",
-                error_message=None,
+                error_message=ocr_warning,
+                retryable=True,
             )
 
         elapsed = round(time.monotonic() - started_at, 3)
@@ -284,10 +353,11 @@ def process_ingestion_job(
             file_id=job.file_id,
             status="ready",
             chunk_count=len(chunk_inserts),
+            error=ocr_warning,
         )
     except Exception as exc:
         conn.rollback()
-        error = f"Không thể xử lý tệp: {exc}"[:500]
+        error, retryable = _failure_details(exc)
         try:
             set_file_status(
                 conn,
@@ -295,6 +365,7 @@ def process_ingestion_job(
                 file_id=job.file_id,
                 status="failed",
                 error_message=error,
+                retryable=retryable,
             )
             conn.commit()
         except Exception:
@@ -310,7 +381,7 @@ def process_ingestion_job(
                 )
             )
         elapsed = round(time.monotonic() - started_at, 3)
-        logger.error(
+        logger.exception(
             json.dumps(
                 {
                     "event": "ingestion_failed",

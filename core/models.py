@@ -40,6 +40,7 @@ class FileRecord(BaseModel):
     storage_path: str = Field(exclude=True)
     status: FileStatus
     error_message: str | None = None
+    retryable: bool = True
     profile: dict[str, Any] | None = Field(default=None, exclude=True)
     created_at: datetime
     updated_at: datetime
