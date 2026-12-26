@@ -32,6 +32,7 @@ type Props = {
   onExportFile: (fileId: string, originalName: string) => Promise<void>;
   exportingFileId: string | null;
   error: string | null;
+  notice: string | null;
 };
 
 const STATUS_LABEL: Record<FileRecord["status"], string> = {
@@ -84,6 +85,7 @@ export function WorkspaceSidebar({
   onExportFile,
   exportingFileId,
   error,
+  notice,
 }: Props) {
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -224,10 +226,19 @@ export function WorkspaceSidebar({
           {uploadBusy ? "Đang tải tệp lên..." : "Chọn tệp để tải lên"}
         </button>
 
+        {notice ? (
+          <p
+            role="status"
+            className="mt-2 rounded-md bg-accent-soft px-2 py-1.5 text-xs whitespace-pre-line text-accent-strong"
+          >
+            {notice}
+          </p>
+        ) : null}
+
         {error ? (
           <p
             role="alert"
-            className="mt-2 rounded-md bg-danger-bg px-2 py-1.5 text-xs text-danger-ink"
+            className="mt-2 rounded-md bg-danger-bg px-2 py-1.5 text-xs whitespace-pre-line text-danger-ink"
           >
             {error}
           </p>
