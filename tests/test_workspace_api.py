@@ -442,6 +442,22 @@ def test_delete_conversation_and_workspace_remove_rows_and_disk_data(
     assert not (upload_dir / workspace_id).exists()
 
 
+def test_delete_workspace_keeps_row_when_disk_cleanup_fails(
+    api_client: TestClient,
+    monkeypatch: Any,
+) -> None:
+    workspace_id = create_workspace(api_client, "Rollback workspace")
+
+    def fail_cleanup(self: FileStorage, workspace_id: UUID) -> None:
+        del self, workspace_id
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FileStorage, "delete_workspace", fail_cleanup)
+    response = api_client.delete(f"/workspaces/{workspace_id}")
+    assert response.status_code == 500
+    assert api_client.get(f"/workspaces/{workspace_id}/files").status_code == 200
+
+
 def test_failed_file_can_be_retried_and_requeued(
     api_client: TestClient,
     redis_client: redis.Redis,

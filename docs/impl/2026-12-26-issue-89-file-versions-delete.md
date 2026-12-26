@@ -16,3 +16,5 @@
 - DELETE routes for file, conversation (messages/run logs/artifact dirs), workspace (DB cascade + upload/artifact dirs) with ownership checks; `_resolve_file` uses only ready files, newest first; `run_python` mounts only xlsx/csv files.
 - UI upload confirms replacement, adds confirmed delete controls for files/conversations/workspace, and hides retry when not retryable.
 - Targeted pytest (workspace API, phase1 e2e, retrieval tools) 23 passed; ruff/format/mypy pass; ESLint/tsc/prettier pass. CI and cross-model review pending.
+- Cross-model review P1: workspace delete committed DB before disk cleanup. Fixed by deleting row, removing disk folders, rolling back on cleanup failure, then committing; regression test asserts row survives 500.
+- Remaining P2/P3 review notes (not fixed): conversation delete removes run logs before checking conversation row; file delete allowed while queued/processing; tests lack conversation artifacts + processing delete; asset path dedupe is list scan; storage dir prune follows symlinks; concurrent duplicate upload race.

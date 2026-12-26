@@ -861,15 +861,16 @@ def delete_workspace_endpoint(
     )
     if not deleted:
         raise HTTPException(status_code=404, detail=WORKSPACE_NOT_FOUND)
-    db.commit()
     try:
         FileStorage(settings.upload_dir).delete_workspace(workspace_id)
         FileStorage(settings.artifact_root).delete_workspace(workspace_id)
     except (OSError, ValueError) as exc:
+        db.rollback()
         raise HTTPException(
             status_code=500,
             detail="Không thể xóa không gian làm việc.",
         ) from exc
+    db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
