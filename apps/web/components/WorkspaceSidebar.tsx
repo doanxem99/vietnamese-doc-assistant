@@ -250,14 +250,6 @@ export function WorkspaceSidebar({
                 ))}
               </select>
             </label>
-            <button
-              type="button"
-              disabled={!selectedWorkspaceId}
-              onClick={onDeleteWorkspace}
-              className="mt-1.5 min-h-8 rounded-md border border-danger-ink/50 px-2 text-xs font-semibold text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Xóa không gian
-            </button>
           </div>
         ) : (
           <p className="mt-1 text-xs text-muted">
@@ -265,15 +257,27 @@ export function WorkspaceSidebar({
           </p>
         )}
 
-        <button
-          type="button"
-          aria-expanded={showCreateForm}
-          aria-controls="create-workspace-form"
-          className="mt-3 min-h-8 rounded-md border border-line bg-surface px-2 text-xs font-semibold text-ink hover:bg-surface-muted"
-          onClick={() => setShowCreateForm((current) => !current)}
-        >
-          {showCreateForm ? "Ẩn tạo không gian" : "Tạo không gian mới"}
-        </button>
+        <div className="mt-1.5 flex flex-nowrap items-center gap-1.5">
+          {workspaces.length > 0 ? (
+            <button
+              type="button"
+              disabled={!selectedWorkspaceId}
+              onClick={onDeleteWorkspace}
+              className="min-h-8 min-w-0 flex-1 rounded-md border border-danger-ink/50 px-1.5 text-xs font-semibold whitespace-nowrap text-danger-ink hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Xóa không gian
+            </button>
+          ) : null}
+          <button
+            type="button"
+            aria-expanded={showCreateForm}
+            aria-controls="create-workspace-form"
+            className="min-h-8 min-w-0 flex-1 rounded-md border border-line bg-surface px-1.5 text-xs font-semibold whitespace-nowrap text-ink hover:bg-surface-muted"
+            onClick={() => setShowCreateForm((current) => !current)}
+          >
+            {showCreateForm ? "Ẩn tạo không gian" : "Tạo không gian mới"}
+          </button>
+        </div>
 
         {showCreateForm ? (
           <form

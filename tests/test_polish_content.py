@@ -28,6 +28,7 @@ def test_ui_polish_content_is_present() -> None:
     assert "sortFiles" in sidebar
     assert "CLEANING_DISMISSED_STORAGE_KEY" in sidebar
     assert "localStorage" in sidebar
+    assert "flex flex-nowrap" in sidebar
     assert "tabIndex={-1}" in sidebar
     assert "title={file.original_name}" in sidebar
     assert "max-w-[72ch]" in chat
